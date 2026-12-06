@@ -1,0 +1,1 @@
+{"event_id":"fixture-zh-1","timestamp":1760000000.125,"source":"accessibility","application_id":"fixture.chat.app","raw_text":"今天有空吗？","confidence":null,"content_id":null,"language_hint":null,"is_snapshot":true,"visibility_id":"android-active-window:fixture.chat.app","blocks":[{"text":"今天有空吗？","bounds":{"left":24,"top":120,"right":420,"bottom":174}}]}

@@ -1,0 +1,62 @@
+package app.migaku.bridge.core
+
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class TargetLanguageFilterTest {
+    @Test
+    fun matchesExistingUnambiguousCorpusTargetSpans() {
+        val repoRoot = File(requireNotNull(System.getProperty("migaku.repo.root")))
+        val corpus = JSONArray(File(repoRoot, "tests/data/language-filter-corpus.json").readText())
+        for (index in 0 until corpus.length()) {
+            val row = corpus.getJSONObject(index)
+            if (row.optBoolean("ambiguous")) continue
+            val id = row.getString("id")
+            val text = row.getString("text")
+            for (language in LearningLanguage.entries) {
+                val actual = TargetLanguageFilter(language).processText(text)
+                    .filter(TextDecision::accepted).map(TextDecision::text)
+                val expected = row.optJSONObject("expected_target_spans")?.optJSONArray(language.code)
+                    ?.toStringList()
+                    ?: if (row.getString("label") == language.code) listOf(TargetLanguageFilter.normalize(text)) else emptyList()
+                assertEquals("$id target=${language.code}", expected, actual)
+            }
+        }
+    }
+
+    @Test
+    fun captureEventKeepsMetadataAndUsesTheSameFilter() {
+        val event = CaptureEvent("evt-1", 12.5, "browser-dom", "https://example.test", "The example: 今日は中止です。")
+        val result = TargetLanguageFilter(LearningLanguage.JAPANESE).process(event)
+        assertEquals("evt-1", result.eventId)
+        assertEquals(LearningLanguage.JAPANESE, result.target)
+        assertEquals(listOf("今日は中止です。"), result.acceptedText)
+    }
+
+    @Test
+    fun chineseJapaneseAndFrenchRemainSeparateTargets() {
+        assertTrue(TargetLanguageFilter(LearningLanguage.CHINESE).processText("今天我们去学校。").single().accepted)
+        assertTrue(TargetLanguageFilter(LearningLanguage.JAPANESE).processText("今日は天気がいいです。").single().accepted)
+        assertTrue(TargetLanguageFilter(LearningLanguage.FRENCH).processText("Bonjour, je vous remercie.").single().accepted)
+    }
+
+    @Test
+    fun normalizationPreservesAccentsAndUnicodeText() {
+        assertEquals("C'est déjà l'été.", TargetLanguageFilter.normalize("C'est déjà l'été.\u200b"))
+    }
+
+    @Test
+    fun normalizationPreservesFullWidthChineseAndJapanesePunctuation() {
+        val chinese = "今天图书馆开门吗？"
+        val japanese = "今日は図書館が開いていますか？"
+        assertEquals(chinese, TargetLanguageFilter.normalize(chinese))
+        assertEquals(japanese, TargetLanguageFilter.normalize(japanese))
+        assertEquals(listOf(chinese), TargetLanguageFilter(LearningLanguage.CHINESE).processText(chinese).map(TextDecision::text))
+        assertEquals(listOf(japanese), TargetLanguageFilter(LearningLanguage.JAPANESE).processText(japanese).map(TextDecision::text))
+    }
+
+    private fun JSONArray.toStringList(): List<String> = (0 until length()).map { getString(it) }
+}
