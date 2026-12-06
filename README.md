@@ -45,7 +45,7 @@ This preview APK is a debug-signed build for testing. It is not a production rel
 
 ### Android
 
-Requirements: JDK 17 or newer and Android SDK Platform 37 / Build Tools 36 (or compatible versions accepted by the project).
+Requirements: JDK 17 or newer and Android SDK Platform 36 / Build Tools 36 (or compatible versions accepted by the project).
 
 ```sh
 cd android-probe

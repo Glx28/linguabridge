@@ -15,7 +15,7 @@ This module builds the LinguaBridge Android preview. It is an experimental captu
 
 ## Build and tests
 
-Requirements: JDK 17+, Android SDK Platform 37, and Android Build Tools 36 (or compatible versions accepted by the installed Gradle plugin).
+Requirements: JDK 17+, Android SDK Platform 36, and Android Build Tools 36 (or compatible versions accepted by the installed Gradle plugin).
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug
