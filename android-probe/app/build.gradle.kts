@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "app.migaku.bridge.probe"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.migaku.bridge.probe"
