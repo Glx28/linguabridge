@@ -1,0 +1,42 @@
+name: Android preview
+
+on:
+  push:
+    paths:
+      - 'android-probe/**'
+      - 'shared-core-kotlin/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android-probe/**'
+      - 'shared-core-kotlin/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test and build Android preview
+        working-directory: android-probe
+        run: ./gradlew testDebugUnitTest assembleDebug :capture-fixture:assembleDebug
+      - name: Upload preview APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: linguabridge-android-preview
+          path: |
+            android-probe/app/build/outputs/apk/debug/app-debug.apk
+            android-probe/capture-fixture/build/outputs/apk/debug/capture-fixture-debug.apk
+          if-no-files-found: error

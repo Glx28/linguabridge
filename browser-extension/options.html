@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Migaku Bridge capture settings</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background:#0a002a; color:#fff; }
+    body { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; }
+    label { display:block; margin: 1.2rem 0 .3rem; }
+    input { box-sizing:border-box; width:100%; padding:.7rem; border:1px solid rgba(255,255,255,.25); border-radius:.5rem; background:#202047; color:#fff; }
+    button { margin-top:1rem; padding:.65rem 1.2rem; border:0; border-radius:.5rem; background:#8768ff; color:#fff; font-weight:600; }
+    #status { color:rgba(255,255,255,.68); }
+  </style>
+</head>
+<body>
+  <h1>Migaku Immersion Bridge</h1>
+  <p>Only visible text blocks in the active browser tab are observed. Filtering and Migaku delivery happen on this device.</p>
+  <label for="endpoint">Local bridge capture endpoint</label>
+  <input id="endpoint" type="url" value="http://127.0.0.1:18767/v1/capture" autocomplete="off">
+  <button id="save">Save endpoint</button>
+  <p id="status" role="status"></p>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Local Migaku Bridge DOM fixture</title>
+  <style>
+    body { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; font: 18px/1.6 system-ui, sans-serif; }
+    nav, .explanation { color: #555; }
+    .spacer { height: 85vh; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <nav><p>English navigation: Home, Settings, Help</p></nav>
+  <main>
+    <h1>Local visible-page capture fixture</h1>
+    <p>今天我们一起去公园。</p>
+    <p>明日は図書館で勉強します。</p>
+    <p>Bonjour, je voudrais un café.</p>
+    <p>Already parsed: <span class="migaku-token">这句已由 Migaku 解析。</span></p>
+    <div contenteditable><p>这是空 contenteditable 内的隐私输入，不应捕获。</p></div>
+    <div contenteditable="plaintext-only"><p>这是纯文本可编辑区，不应捕获。</p></div>
+    <p class="explanation">These English explanations must not be sent while learning one of the supported languages.</p>
+    <p class="hidden">東京駅</p>
+    <div class="spacer" aria-hidden="true"></div>
+    <p id="dynamic">A dynamic paragraph will appear here after a short delay.</p>
+    <script>
+      setTimeout(() => {
+        const paragraph = document.createElement("p");
+        paragraph.textContent = "我今天看到一条有趣的消息。";
+        document.querySelector("#dynamic").replaceWith(paragraph);
+      }, 2500);
+    </script>
+  </main>
+</body>
+</html>

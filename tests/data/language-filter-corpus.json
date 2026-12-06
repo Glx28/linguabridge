@@ -1,0 +1,388 @@
+[
+  {
+    "id": "zh-simplified-sentence",
+    "text": "今天我们去学校。",
+    "label": "zh",
+    "ambiguous": false,
+    "baseline": {
+      "zh": true,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "zh-traditional-sentence",
+    "text": "繁體中文測試",
+    "label": "zh",
+    "ambiguous": false,
+    "baseline": {
+      "zh": true,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "zh-inline-brand",
+    "text": "我在 Discord 上看到消息。",
+    "label": "zh",
+    "ambiguous": false,
+    "baseline": {
+      "zh": true,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "zh-english-ui",
+    "text": "English navigation and article",
+    "label": "en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "zh-japanese-kana",
+    "text": "今日は天気がいいです。",
+    "label": "ja",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": true,
+      "fr": false
+    }
+  },
+  {
+    "id": "zh-mixed-ja-en",
+    "text": "The event is cancelled: 今日は中止です。",
+    "label": "mixed_ja_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": true,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "ja": [
+        "今日は中止です。"
+      ]
+    }
+  },
+  {
+    "id": "ja-kana-kanji",
+    "text": "私は新しい本を読みます。",
+    "label": "ja",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": true,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-han-city",
+    "text": "東京",
+    "label": "ambiguous_zh_ja",
+    "ambiguous": true,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-han-station",
+    "text": "東京駅",
+    "label": "ambiguous_zh_ja",
+    "ambiguous": true,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-han-date",
+    "text": "生年月日",
+    "label": "ambiguous_zh_ja",
+    "ambiguous": true,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-han-subtitle",
+    "text": "日本語字幕",
+    "label": "ambiguous_zh_ja",
+    "ambiguous": true,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-english-ui",
+    "text": "Open Settings",
+    "label": "en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-chinese",
+    "text": "今天我们去学校。",
+    "label": "zh",
+    "ambiguous": false,
+    "baseline": {
+      "zh": true,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "ja-mixed-target-en",
+    "text": "The event is cancelled: 今日は中止です。",
+    "label": "mixed_ja_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": true,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "ja": [
+        "今日は中止です。"
+      ]
+    }
+  },
+  {
+    "id": "ja-kanji-only-menu",
+    "text": "入口",
+    "label": "ambiguous_zh_ja",
+    "ambiguous": true,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "fr-accented-sentence",
+    "text": "Je suis très heureuse aujourd'hui.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-elision-short",
+    "text": "C'est bon.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-unaccented-sentence",
+    "text": "Je suis a la maison",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-short-thanks",
+    "text": "merci",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-short-farewell",
+    "text": "Au revoir",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-hyphen-vocabulary",
+    "text": "rendez-vous",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "fr-english-ui",
+    "text": "Open Settings",
+    "label": "en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "fr-english-sentence",
+    "text": "This is a useful article for you.",
+    "label": "en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    }
+  },
+  {
+    "id": "fr-mixed-french-english",
+    "text": "Bonjour, this is a test.",
+    "label": "mixed_fr_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "fr": [
+        "Bonjour,"
+      ]
+    }
+  },
+  {
+    "id": "fr-name-and-english",
+    "text": "This is a bonjour example.",
+    "label": "mixed_fr_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "fr": [
+        "bonjour"
+      ]
+    }
+  },
+  {
+    "id": "fr-goodbye",
+    "text": "Je prends le train pour aller à Paris.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": true
+    }
+  },
+  {
+    "id": "mixed-zh-en-inline",
+    "text": "The app showed: 我在 Discord 上看到消息。",
+    "label": "mixed_zh_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": true,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "zh": [
+        "我在 Discord 上看到消息。"
+      ]
+    }
+  },
+  {
+    "id": "mixed-ja-en-inline",
+    "text": "She said 私は大丈夫です and left.",
+    "label": "mixed_ja_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": true,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "ja": [
+        "私は大丈夫です"
+      ]
+    }
+  },
+  {
+    "id": "mixed-fr-en-cues",
+    "text": "You are right, mais.",
+    "label": "mixed_fr_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "fr": [
+        "mais."
+      ]
+    }
+  },
+  {
+    "id": "mixed-fr-en-new-anchors",
+    "text": "I like bonjour.",
+    "label": "mixed_fr_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "fr": [
+        "bonjour."
+      ]
+    }
+  },
+  {
+    "id": "mixed-fr-en-sentence",
+    "text": "The app showed: Bonjour, this is a test.",
+    "label": "mixed_fr_en",
+    "ambiguous": false,
+    "baseline": {
+      "zh": false,
+      "ja": false,
+      "fr": false
+    },
+    "expected_target_spans": {
+      "fr": [
+        "Bonjour,"
+      ]
+    }
+  }
+]

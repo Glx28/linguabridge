@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">LinguaBridge</string>
+    <string name="accessibility_service_description">Captures visible text for your selected language and forwards stable matches to the local reader. Text is processed on-device.</string>
+</resources>
