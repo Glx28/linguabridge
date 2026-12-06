@@ -3,6 +3,7 @@ package app.migaku.bridge.probe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.util.Random
 
 class TextSnapshotBuilderTest {
     @Test
@@ -43,6 +44,49 @@ class TextSnapshotBuilderTest {
 
         assertEquals(listOf("今天去公園。", "明天去圖書館。", "晚上回家。"), blocks.map { it.text })
         assertEquals("今天去公園。\n\n明天去圖書館。\n\n晚上回家。", TextSnapshotBuilder.groupedText(blocks))
+    }
+
+    @Test
+    fun spatialLookupMatchesPreviousContainmentRulesAcrossRandomSnapshots() {
+        val random = Random(20261206L)
+        val candidates = (0 until 900).map { index ->
+            val left = random.nextInt(700)
+            val top = random.nextInt(1400)
+            val width = random.nextInt(260) + 20
+            val height = random.nextInt(90) + 12
+            val text = when (index % 11) {
+                0 -> "post $index has repeated child text row $index and footer $index"
+                1 -> "row $index"
+                else -> "text-$index"
+            }
+            TextSnapshotBuilder.Candidate(
+                text = text,
+                left = left,
+                top = top,
+                right = left + width,
+                bottom = top + height,
+                semanticGroupId = "group-${index % 9}",
+            )
+        }.toMutableList()
+        // Add known nested children and duplicate geometry to exercise suppression and de-dup.
+        candidates += TextSnapshotBuilder.Candidate("parent alpha child beta", 0, 0, 400, 100)
+        candidates += TextSnapshotBuilder.Candidate("parent alpha", 10, 10, 150, 40)
+        candidates += TextSnapshotBuilder.Candidate("child beta", 10, 55, 140, 85)
+        candidates += candidates[2]
+
+        assertEquals(referenceBuild(candidates), TextSnapshotBuilder.build(candidates))
+    }
+
+    @Test
+    fun disjointLongFeedKeepsEveryBlock() {
+        val candidates = (0 until 5_000).map { index ->
+            val top = index * 18
+            TextSnapshotBuilder.Candidate("line-$index", 0, top, 300, top + 14)
+        }
+
+        val blocks = TextSnapshotBuilder.build(candidates)
+        assertEquals(5_000, blocks.size)
+        assertEquals("line-4999", blocks.last().text)
     }
 
     @Test
@@ -129,5 +173,32 @@ class TextSnapshotBuilderTest {
     @Test
     fun normalizesInvisibleAndWhitespaceCharacters() {
         assertEquals("中文句子。", TextSnapshotBuilder.normalize(" \uFEFF中文\u200B句子。\n"))
+    }
+
+    private fun referenceBuild(candidates: Iterable<TextSnapshotBuilder.Candidate>): List<TextBlock> {
+        val blocks = candidates.asSequence()
+            .filter { it.visible && !it.editable && !it.password }
+            .map { it.copy(text = TextSnapshotBuilder.normalizeBlock(it.text)) }
+            .filter { it.text.isNotEmpty() }
+            .sortedWith(compareBy<TextSnapshotBuilder.Candidate> { it.top }.thenBy { it.left }.thenBy { it.bottom })
+            .map { TextBlock(it.text, it.left, it.top, it.right, it.bottom, it.confidence, it.minimumSymbolConfidence, it.semanticGroupId) }
+            .distinctBy { listOf(it.text, it.left, it.top, it.right, it.bottom, it.semanticGroupId) }
+            .toList()
+
+        return blocks.filterIndexed { index, candidate ->
+            val contained = blocks.asSequence().withIndex()
+                .filter { (otherIndex, other) ->
+                    otherIndex != index && candidate.left <= other.left && candidate.top <= other.top &&
+                        candidate.right >= other.right && candidate.bottom >= other.bottom &&
+                        (candidate.left < other.left || candidate.top < other.top ||
+                            candidate.right > other.right || candidate.bottom > other.bottom) &&
+                        other.text.length >= 3 && candidate.text.contains(other.text)
+                }
+                .map { it.value.text }
+                .distinct()
+                .toList()
+            val covered = contained.sumOf(String::length).coerceAtMost(candidate.text.length)
+            !(contained.size >= 2 && covered.toDouble() / candidate.text.length.coerceAtLeast(1) >= .72)
+        }
     }
 }
