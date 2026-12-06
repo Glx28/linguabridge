@@ -33,7 +33,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Test and build Android preview
         working-directory: android-probe
-        run: ./gradlew --info testDebugUnitTest assembleDebug :capture-fixture:assembleDebug
+        run: ./gradlew testDebugUnitTest assembleDebug :capture-fixture:assembleDebug
       - name: Upload preview APKs
         uses: actions/upload-artifact@v4
         with:
