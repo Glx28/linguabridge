@@ -39,18 +39,93 @@ object TextSnapshotBuilder {
             .map { TextBlock(it.text, it.left, it.top, it.right, it.bottom, it.confidence, it.minimumSymbolConfidence, it.semanticGroupId) }
             .distinctBy { listOf(it.text, it.left, it.top, it.right, it.bottom, it.semanticGroupId) }
             .toList()
+        return removeAggregatedContainers(blocks)
+    }
+
+    /**
+     * Remove accessibility nodes that repeat the text exposed by their children.
+     * Query the narrower of the candidate's horizontal and vertical ranges first,
+     * avoiding an unconditional all-pairs scan on ordinary long feeds.
+     */
+    private fun removeAggregatedContainers(blocks: List<TextBlock>): List<TextBlock> {
+        if (blocks.size < 3) return blocks
+        val byLeft = blocks.indices.sortedWith(compareBy<Int> { blocks[it].left }.thenBy { it })
+        val byTop = blocks.indices.sortedWith(compareBy<Int> { blocks[it].top }.thenBy { it })
+
         return blocks.filterIndexed { index, candidate ->
-            val containedText = blocks.asSequence().withIndex()
-                .filter { (otherIndex, other) -> otherIndex != index && contains(candidate, other) &&
-                    other.text.length >= 3 && candidate.text.contains(other.text)
+            val leftRange = rangeByCoordinate(byLeft, blocks, candidate.left, candidate.right) { it.left }
+            val topRange = rangeByCoordinate(byTop, blocks, candidate.top, candidate.bottom) { it.top }
+            val candidates = if (leftRange.last - leftRange.first <= topRange.last - topRange.first) {
+                byLeft.subList(leftRange.first, leftRange.last)
+            } else {
+                byTop.subList(topRange.first, topRange.last)
+            }
+
+            val containedText = HashSet<String>()
+            var coveredCharacters = 0
+            var aggregate = false
+            for (otherIndex in candidates) {
+                if (otherIndex == index) continue
+                val other = blocks[otherIndex]
+                if (other.text.length < 3 || !contains(candidate, other) || !candidate.text.contains(other.text)) continue
+                if (containedText.add(other.text)) {
+                    coveredCharacters += other.text.length
+                    if (containedText.size >= 2 &&
+                        coveredCharacters.coerceAtMost(candidate.text.length).toDouble() /
+                        candidate.text.length.coerceAtLeast(1) >= .72
+                    ) {
+                        aggregate = true
+                        break
+                    }
                 }
-                .map { it.value.text }
-                .distinct()
-                .toList()
-            val coveredCharacters = containedText.sumOf(String::length).coerceAtMost(candidate.text.length)
-            !(containedText.size >= 2 && coveredCharacters.toDouble() / candidate.text.length.coerceAtLeast(1) >= .72)
+            }
+            !aggregate
         }
     }
+
+    private fun rangeByCoordinate(
+        sortedIndices: List<Int>,
+        blocks: List<TextBlock>,
+        minimum: Int,
+        maximum: Int,
+        coordinate: (TextBlock) -> Int,
+    ): IntRangeExclusive {
+        val start = lowerBound(sortedIndices, blocks, minimum, coordinate)
+        val end = upperBound(sortedIndices, blocks, maximum, coordinate)
+        return IntRangeExclusive(start, maxOf(start, end))
+    }
+
+    private fun lowerBound(
+        sortedIndices: List<Int>,
+        blocks: List<TextBlock>,
+        value: Int,
+        coordinate: (TextBlock) -> Int,
+    ): Int {
+        var low = 0
+        var high = sortedIndices.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (coordinate(blocks[sortedIndices[middle]]) < value) low = middle + 1 else high = middle
+        }
+        return low
+    }
+
+    private fun upperBound(
+        sortedIndices: List<Int>,
+        blocks: List<TextBlock>,
+        value: Int,
+        coordinate: (TextBlock) -> Int,
+    ): Int {
+        var low = 0
+        var high = sortedIndices.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (coordinate(blocks[sortedIndices[middle]]) <= value) low = middle + 1 else high = middle
+        }
+        return low
+    }
+
+    private data class IntRangeExclusive(val first: Int, val last: Int)
 
     /**
      * Keep paragraph/list boundaries while retaining lines belonging to one text group.
