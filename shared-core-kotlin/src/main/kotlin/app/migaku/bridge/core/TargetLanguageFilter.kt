@@ -45,6 +45,23 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         }
     }
 
+    /** True only for unresolved text that can safely borrow evidence from its own semantic group. */
+    fun isContextuallyAmbiguous(text: String): Boolean {
+        val decisions = processText(text)
+        if (decisions.isEmpty() || decisions.any { it.accepted }) return false
+        val allowedReason = when (target) {
+            LearningLanguage.CHINESE -> "rejected:ambiguous-han-only"
+            LearningLanguage.JAPANESE -> "rejected:ambiguous-han-only"
+            LearningLanguage.FRENCH -> "rejected:ambiguous-latin-text"
+        }
+        if (decisions.any { it.reason != allowedReason }) return false
+        return when (target) {
+            LearningLanguage.CHINESE -> HAN.containsMatchIn(text) && !KANA.containsMatchIn(text)
+            LearningLanguage.JAPANESE -> HAN.containsMatchIn(text) || KANA.containsMatchIn(text)
+            LearningLanguage.FRENCH -> LATIN.containsMatchIn(text)
+        }
+    }
+
     private fun classifyFrench(text: String, han: Int, kana: Int): TextDecision {
         if (han + kana > 0) return reject(text, null, .98, "non-latin-script")
         val form = text.lowercase(Locale.ROOT).trim(*" \t\r\n.,;:!?…—–-()[]{}\"“”'’".toCharArray())
@@ -132,9 +149,16 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         private val FRENCH_SHORT = Regex("(?<![A-Za-zÀ-ÖØ-öø-ÿŒœÆæ])(?:${frenchShortItems.sortedByDescending(String::length).joinToString("|") { Regex.escape(it) }})(?:[,.!?…])?(?![A-Za-zÀ-ÖØ-öø-ÿŒœÆæ])", RegexOption.IGNORE_CASE)
         private val frenchWords = setOf("alors", "avec", "bonjour", "c'est", "dans", "des", "elle", "elles", "est", "être", "fait", "je", "nous", "pas", "pour", "que", "qui", "quoi", "suis", "vous", "une", "mais", "parce", "comment", "pourquoi", "merci", "oui", "non", "le", "la", "les", "un", "du", "au", "aux", "mon", "ma", "mes", "ton", "ça", "rendez-vous", "aujourd'hui", "d'accord", "bientôt", "voilà", "très", "où", "quand")
         private val englishMarkers = setOf("the", "and", "this", "that", "with", "you", "your", "what", "when", "where", "is", "are", "for", "from", "but", "not", "i", "we", "they", "he", "she", "it", "my", "our", "their", "them", "these", "those", "there", "here", "then", "than", "to", "of", "by", "in", "at", "if", "because", "while", "although", "though", "would", "could", "should", "will", "can", "do", "does", "did", "have", "has", "had", "was", "were", "been", "being", "also", "just", "only", "very", "good", "bad", "test", "example", "article", "settings", "feature", "showed", "saw", "see", "like", "love", "think", "know", "want", "need", "make", "take", "get", "got", "said", "says", "tell", "told", "went", "go", "come", "came", "left", "use", "used", "open", "close", "right", "please", "hello", "thanks", "thank", "new", "old", "useful", "english", "sentence", "page", "screen", "button", "click", "check", "you'll", "you've", "you're", "you'd", "i'm", "i've", "i'll", "don't", "doesn't", "didn't", "it's", "we're", "they're", "he's", "she's", "can't", "won't")
+        // Common simplified/traditional contrasts help short chat lines that contain
+        // too little context for sentence-level language identification.
         private val traditionalOnly = "體國學會時發現說這為麼點門開關讀聽書車電腦臺裡與無經過".toSet()
         private val simplifiedOnly = "体国学会时发现说这为么点东门开关语读听书车电后里与无长经过".toSet()
-        private val chineseCues = listOf("今天", "明天", "公園", "公园", "晚上", "回家", "我們", "我们", "學校", "学校", "現在", "现在", "出發", "出发", "看到", "消息", "中文", "這是", "这是", "我在", "我們在", "我们在")
+        private val chineseCues = listOf(
+            "今天", "明天", "公園", "公园", "晚上", "回家", "我們", "我们", "學校", "学校", "現在", "现在",
+            "出發", "出发", "看到", "消息", "中文", "這是", "这是", "我在", "我們在", "我们在",
+            "但是", "還是", "还是", "為什麼", "为什么", "怎麼", "怎么", "可以", "知道", "真的",
+            "這個", "这个", "這裏", "这里", "功能", "很好", "沒有", "没有", "因為", "因为", "所以", "如果",
+        )
         private const val MIXED_TRIM = " \t\r\n:;,-—–"
         private const val TRAILING_CJK_PUNCTUATION = "。！？!?…」』】）)]}”’\"'"
 

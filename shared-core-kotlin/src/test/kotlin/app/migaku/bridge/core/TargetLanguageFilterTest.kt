@@ -44,6 +44,17 @@ class TargetLanguageFilterTest {
     }
 
     @Test
+    fun shortChineseChatLinesUseCommonSimplifiedAndTraditionalEvidence() {
+        val simplified = TargetLanguageFilter(LearningLanguage.CHINESE).processText("这个地方很好").single()
+        val traditional = TargetLanguageFilter(LearningLanguage.CHINESE).processText("這個地方很好").single()
+        assertTrue(simplified.accepted)
+        assertTrue(traditional.accepted)
+        assertTrue(simplified.confidence >= StableTextCaptureGate.DEFAULT_MINIMUM_CONFIDENCE)
+        assertTrue(traditional.confidence >= StableTextCaptureGate.DEFAULT_MINIMUM_CONFIDENCE)
+        assertTrue(TargetLanguageFilter(LearningLanguage.JAPANESE).processText("这个地方很好").single().accepted.not())
+    }
+
+    @Test
     fun normalizationPreservesAccentsAndUnicodeText() {
         assertEquals("C'est déjà l'été.", TargetLanguageFilter.normalize("C'est déjà l'été.\u200b"))
     }

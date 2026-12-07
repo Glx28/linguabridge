@@ -14,9 +14,18 @@ class CapturePrivacyPolicyTest {
     }
 
     @Test
-    fun ocrFallbackRunsWhenTargetTextIsNotAccessibleButNeverAroundSensitiveInputs() {
-        assertTrue(CapturePrivacyPolicy.shouldUseOcrFallback(confidentTargetTextPresent = false, sensitiveInputVisible = false))
-        assertFalse(CapturePrivacyPolicy.shouldUseOcrFallback(confidentTargetTextPresent = true, sensitiveInputVisible = false))
-        assertFalse(CapturePrivacyPolicy.shouldUseOcrFallback(confidentTargetTextPresent = false, sensitiveInputVisible = true))
+    fun ocrRunsForMissingTextOrUnlabeledVisualRegionsButNeverAroundSensitiveInputs() {
+        assertTrue(CapturePrivacyPolicy.shouldUseOcr(false, 0, false))
+        assertTrue(CapturePrivacyPolicy.shouldUseOcr(true, 1, false))
+        assertFalse(CapturePrivacyPolicy.shouldUseOcr(true, 0, false))
+        assertFalse(CapturePrivacyPolicy.shouldUseOcr(false, 4, true))
+        assertFalse(CapturePrivacyPolicy.shouldUseOcr(true, 4, true))
+    }
+
+    @Test
+    fun supplementalOcrHasABoundedCadenceEvenAtMaximumSpeed() {
+        assertTrue(CapturePrivacyPolicy.minimumOcrIntervalMillis(700, 100, true) >= 2_500)
+        assertTrue(CapturePrivacyPolicy.ocrPollDelayMillis(1_000, 100, true) >= 2_500)
+        assertTrue(CapturePrivacyPolicy.minimumOcrIntervalMillis(700, 100, false) < 2_500)
     }
 }
