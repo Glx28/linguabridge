@@ -10,13 +10,22 @@ data class CaptureEvent(
     val confidence: Double? = null,
     val contentId: String? = null,
     val languageHint: String? = null,
+    /** Target language independently resolved for uncertain lines in this snapshot. */
+    val languageEvidenceLanguage: String? = null,
     val isSnapshot: Boolean = true,
     val visibilityId: String? = null,
+    /** Text fragments retain their source semantic group for safe local context. */
+    val textSegments: List<CaptureTextSegment> = emptyList(),
 ) {
     init {
         require(timestampEpochSeconds.isFinite()) { "capture timestamp must be finite" }
     }
 }
+
+data class CaptureTextSegment(
+    val text: String,
+    val semanticGroupId: String?,
+)
 
 enum class LearningLanguage(val code: String) {
     CHINESE("zh"), JAPANESE("ja"), FRENCH("fr");

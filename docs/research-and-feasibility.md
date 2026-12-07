@@ -21,7 +21,7 @@ The on-device Migaku Web reader has also been tested with a loopback HTTP reader
 
 ## Capture adapters
 
-- **Android:** AccessibilityService capture with visible-node filtering, password/editable suppression, app exclusions, event coalescing, language filtering, stabilization, and duplicate suppression. Screenshot OCR fallback uses Android's accessibility screenshot API and on-device ML Kit. A split-screen Xiaohongshu test confirmed that fresh accessible text matched visible source-pane nodes. The screenshot OCR fallback was not triggered in that test; pixels-only split-screen coordinate mapping still needs a dedicated fixture.
+- **Android:** AccessibilityService capture with visible-node filtering, password/editable suppression, app exclusions, event coalescing, language filtering, stabilization, and duplicate suppression. Screenshot OCR fallback uses Android's accessibility screenshot API and on-device ML Kit. Recent bounded scrolling checks confirmed reader updates continued during the run; they do not establish broad OCR accuracy, split-screen reliability, or long-session battery performance. See [adaptive Android capture](adaptive-capture.md) for current behavior and evidence.
 - **Desktop Linux:** a Python event/queue core, Kimochi JSONL adapter, browser DOM prototype, and loopback reader are available. A local Kimochi v1.3 test on Niri demonstrated active OCR events for synthetic language fixtures after enabling Auto OCR. Cold-start activation and long-idle behavior remain open.
 - **Windows:** shared Python processing and a PowerShell launcher exist. Native capture has not been implemented or verified.
 

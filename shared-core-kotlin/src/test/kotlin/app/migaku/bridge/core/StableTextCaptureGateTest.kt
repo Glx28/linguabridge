@@ -26,10 +26,17 @@ class StableTextCaptureGateTest {
         }
     }
 
-    private fun event(text: String, contentId: String = "window") = CaptureEvent(
+    private fun event(
+        text: String,
+        contentId: String = "window",
+        languageEvidenceLanguage: String? = null,
+        textSegments: List<CaptureTextSegment> = emptyList(),
+    ) = CaptureEvent(
         eventId = "event", timestampEpochSeconds = 1.0, source = "accessibility",
         applicationId = "fixture.app", rawText = text, contentId = contentId,
+        languageEvidenceLanguage = languageEvidenceLanguage,
         isSnapshot = true, visibilityId = "surface-1",
+        textSegments = textSegments,
     )
 
     @Test
@@ -40,6 +47,29 @@ class StableTextCaptureGateTest {
         assertEquals(emptyList<String>(), gate.process(sentence, 749))
         assertEquals(listOf("今日は本を読みます。"), gate.process(sentence, 750))
         assertEquals(true, gate.markDelivered("今日は本を読みます。", 750))
+    }
+
+    @Test
+    fun diagnosticsDistinguishStabilityWaitFromDuplicateSuppressionWithoutText() {
+        val gate = StableTextCaptureGate(LearningLanguage.JAPANESE)
+        val sentence = "今日は本を読みます。"
+
+        val first = gate.processWithDiagnostics(event(sentence), 0)
+        assertEquals(emptyList<String>(), first.ready)
+        assertEquals(1, first.diagnostics.waitingForStability)
+        assertEquals(0, first.diagnostics.suppressedDuplicate)
+        assertEquals(false, first.diagnostics.toString().contains(sentence))
+
+        val stable = gate.processWithDiagnostics(event(sentence), 750)
+        assertEquals(listOf(sentence), stable.ready)
+        assertEquals(1, stable.diagnostics.eligible)
+        assertEquals(true, gate.markDelivered(sentence, 750))
+
+        val duplicate = gate.processWithDiagnostics(event(sentence, "other-window"), 1_000)
+        assertEquals(emptyList<String>(), duplicate.ready)
+        assertEquals(1, duplicate.diagnostics.suppressedDuplicate)
+        assertEquals(0, duplicate.diagnostics.waitingForStability)
+        assertEquals(false, duplicate.diagnostics.toString().contains(sentence))
     }
 
     @Test
@@ -86,6 +116,87 @@ class StableTextCaptureGateTest {
             assertEquals(emptyList<String>(), gate.process(snapshot, 750))
             assertEquals(emptyList<String>(), gate.process(snapshot, 1_500))
         }
+    }
+
+    @Test
+    fun strongChineseEvidenceResolvesLowConfidenceHanOnlyTextWithinSameCard() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE, duplicateTtlMillis = null)
+        val strong = "今天我们去公园。"
+        val uncertain = "周末我想在家休息。"
+        val snapshot = event(
+            "$strong\n$uncertain",
+            textSegments = listOf(
+                CaptureTextSegment(strong, "card:left"),
+                CaptureTextSegment(uncertain, "card:left"),
+            ),
+        )
+
+        assertEquals(emptyList<String>(), gate.process(snapshot, 0))
+        val ready = gate.processWithDiagnostics(snapshot, 750)
+        assertEquals(listOf(strong, uncertain), ready.ready)
+        assertEquals(1, ready.diagnostics.contextuallyResolved)
+    }
+
+    @Test
+    fun semanticLanguageEvidenceDoesNotLeakAcrossCards() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE, duplicateTtlMillis = null)
+        val strong = "今天我们去公园。"
+        val uncertain = "周末我想在家休息。"
+        val snapshot = event(
+            "$strong\n$uncertain",
+            textSegments = listOf(
+                CaptureTextSegment(strong, "card:left"),
+                CaptureTextSegment(uncertain, "card:right"),
+            ),
+        )
+
+        assertEquals(emptyList<String>(), gate.process(snapshot, 0))
+        val ready = gate.processWithDiagnostics(snapshot, 750)
+        assertEquals(listOf(strong), ready.ready)
+        assertEquals(0, ready.diagnostics.contextuallyResolved)
+        assertEquals(1, ready.diagnostics.belowConfidence)
+    }
+
+    @Test
+    fun repeatedAmbiguousTextInMultipleGroupsDoesNotBorrowContext() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE, duplicateTtlMillis = null)
+        val strong = "今天我们去公园。"
+        val uncertain = "周末我想在家休息。"
+        val snapshot = event(
+            "$strong\n$uncertain\n$uncertain",
+            textSegments = listOf(
+                CaptureTextSegment(strong, "card:left"),
+                CaptureTextSegment(uncertain, "card:left"),
+                CaptureTextSegment(uncertain, "card:right"),
+            ),
+        )
+
+        assertEquals(emptyList<String>(), gate.process(snapshot, 0))
+        val ready = gate.processWithDiagnostics(snapshot, 750)
+        assertEquals(listOf(strong), ready.ready)
+        assertEquals(0, ready.diagnostics.contextuallyResolved)
+    }
+
+    @Test
+    fun statisticallyResolvedHanOnlyTextPassesOnlyForTheResolvedTarget() {
+        val text = "周末我们去河边看日落，再买两杯热奶茶。"
+
+        val unconfirmed = StableTextCaptureGate(LearningLanguage.CHINESE)
+        val rejected = unconfirmed.processWithDiagnostics(event(text), 0)
+        assertEquals(emptyList<String>(), rejected.ready)
+        assertEquals(1, rejected.diagnostics.belowConfidence)
+
+        val confirmed = StableTextCaptureGate(LearningLanguage.CHINESE)
+        val evidence = event(text, languageEvidenceLanguage = "zh")
+        assertEquals(emptyList<String>(), confirmed.process(evidence, 0))
+        assertEquals(listOf(text), confirmed.process(evidence, 750))
+
+        val wrongTarget = StableTextCaptureGate(LearningLanguage.JAPANESE)
+        val wrongEvidence = event(text, languageEvidenceLanguage = "zh")
+        assertEquals(emptyList<String>(), wrongTarget.process(wrongEvidence, 0))
+        val wrongTargetResult = wrongTarget.processWithDiagnostics(wrongEvidence, 750)
+        assertEquals(emptyList<String>(), wrongTargetResult.ready)
+        assertEquals(1, wrongTargetResult.diagnostics.belowConfidence)
     }
 
     @Test

@@ -384,5 +384,117 @@
         "Bonjour,"
       ]
     }
+  },
+  {
+    "id": "fr-accented-proper-name-context",
+    "text": "Je connais Señor.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
+  },
+  {
+    "id": "de-umlaut-and-eszett",
+    "text": "Grüße",
+    "label": "de",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "it-accented-word",
+    "text": "città",
+    "label": "it",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "es-enye-word",
+    "text": "mañana",
+    "label": "es",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "pt-tilde-sentence",
+    "text": "Não sei.",
+    "label": "pt",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "de-no-diacritics-context",
+    "text": "Ich kann heute nicht kommen.",
+    "label": "de",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "de-shared-common-word",
+    "text": "Das ist ein schönes Leben.",
+    "label": "de",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "es-shared-que-and-conjugations",
+    "text": "No quiero que te vayas.",
+    "label": "es",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "es-accented-question-and-shared-que",
+    "text": "¿Qué quieres que hagamos?",
+    "label": "es",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "pt-shared-que-and-pronoun",
+    "text": "Quero que você venha.",
+    "label": "pt",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "it-shared-non-and-lexical-markers",
+    "text": "Non so cosa fare oggi.",
+    "label": "it",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": false}
+  },
+  {
+    "id": "fr-shared-que-with-context",
+    "text": "Je sais que tu peux venir.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
+  },
+  {
+    "id": "fr-short-negative-response",
+    "text": "Non, merci.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
+  },
+  {
+    "id": "fr-short-common-pronoun-and-verb",
+    "text": "Ils sont partis.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
+  },
+  {
+    "id": "fr-apostrophe-and-accent",
+    "text": "J'ai terminé.",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
+  },
+  {
+    "id": "fr-short-colloquial-expression",
+    "text": "Ça va ?",
+    "label": "fr",
+    "ambiguous": false,
+    "baseline": {"zh": false, "ja": false, "fr": true}
   }
 ]

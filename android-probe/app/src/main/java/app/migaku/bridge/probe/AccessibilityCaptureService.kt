@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import app.migaku.bridge.core.LearningLanguage
 import app.migaku.bridge.core.LanguageEvidencePolicy
+import app.migaku.bridge.core.CaptureDeliveryGrouper
 import app.migaku.bridge.core.StableTextCaptureGate
 import app.migaku.bridge.core.TargetLanguageFilter
 import com.google.android.gms.tasks.Tasks
@@ -33,6 +34,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class AccessibilityCaptureService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -59,12 +61,23 @@ class AccessibilityCaptureService : AccessibilityService() {
     private var latestNativePackage: String? = null
     private var latestNativeBlocks: List<TextBlock> = emptyList()
     private var latestSensitiveInputVisible = false
+    private var latestSensitiveInputUnmaskable = false
+    private var latestSensitiveInputMasks: List<CaptureRect> = emptyList()
     private var latestUnlabeledVisualRegions = 0
     private var latestOcrBlocks: List<TextBlock> = emptyList()
+    private var latestOcrLanguageEvidence: String? = null
     private val ocrDiagnosticAt = mutableMapOf<String, Long>()
     private var ocrPollingPackage: String? = null
     private val ocrBackoff = OcrPollingBackoff()
+    private var lastAccessibilitySummaryAt = 0L
+    private var scrollEventsSinceLog = 0
+    private var contentEventsSinceLog = 0
+    private var textEventsSinceLog = 0
     private val visualChangeDetector = VisualChangeDetector()
+    private var ocrScreenshotRequestCount = 0
+    private var lastOcrScreenshotRequestAt = Long.MIN_VALUE
+    @Volatile private var activeOcrRequestFinished: AtomicBoolean? = null
+    @Volatile private var activeOcrRequestTimeout: Runnable? = null
 
     private val captureListener = CaptureEventBus.Listener(::processForReader)
 
@@ -95,9 +108,18 @@ class AccessibilityCaptureService : AccessibilityService() {
                 return
             }
             val activePackage = visibleCapturePackage(packageName)
+            if (activePackage == null) {
+                // Window focus/tree updates can briefly disappear during fast scrolling,
+                // split-screen resize, or an activity transition. Keep the bounded poll
+                // alive and retry discovery instead of silently disabling OCR.
+                logOcrDiagnostic("poll-source-wait", "OCR poll waiting reason=source_window_temporarily_unavailable")
+                handler.postDelayed(this, maxOf(nextOcrPollDelay(), SCREEN_OFF_RECHECK_MS))
+                return
+            }
             if (activePackage != packageName) {
+                logOcrDiagnostic("poll-source-change", "OCR poll switching because the visible source changed")
                 ocrPollingPackage = null
-                if (activePackage != null && !isExcluded(activePackage)) {
+                if (!isExcluded(activePackage)) {
                     captureCurrentWindow(activePackage, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                 }
                 return
@@ -132,11 +154,13 @@ class AccessibilityCaptureService : AccessibilityService() {
         // of letting a low-resolution frame comparison veto the first OCR pass.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             visualChangeDetector.reset()
+            ocrBackoff.reset()
         }
         if (isCaptureSuspended()) {
             ocrPollingPackage = null
             lastOcrSnapshotPackage = null
             latestOcrBlocks = emptyList()
+            latestOcrLanguageEvidence = null
             handler.removeCallbacks(ocrPollRunnable)
             handler.removeCallbacks(captureRunnable)
             clearLastVisiblePackage(event.eventType)
@@ -144,29 +168,117 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         val packageName = event.packageName?.toString() ?: return
         if (isExcluded(packageName)) {
+            val existingSource = ocrPollingPackage
+            val powerInteractive = getSystemService(PowerManager::class.java)?.isInteractive == true
+            val keyguardLocked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
+            if (existingSource != null && CapturePrivacyPolicy.shouldKeepVisibleSourcePoll(
+                    captureEnabled = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+                        .getBoolean(KEY_CAPTURE_ENABLED, true),
+                    screenInteractive = powerInteractive,
+                    keyguardLocked = keyguardLocked,
+                    sourceWindowVisible = sourceWindowIsVisible(existingSource),
+                )
+            ) {
+                // In split-screen, the user can interact with Migaku while the source
+                // remains visible. Preserve only that already-selected source poll;
+                // the poller still captures the source window and masks overlays.
+                logOcrDiagnostic(
+                    "excluded-focus-$existingSource",
+                    "OCR source poll retained reason=excluded_app_focus source_visible=true",
+                )
+                return
+            }
             ocrPollingPackage = null
             lastOcrSnapshotPackage = null
             latestOcrBlocks = emptyList()
+            latestOcrLanguageEvidence = null
             handler.removeCallbacks(ocrPollRunnable)
             clearLastVisiblePackage(event.eventType)
             return
         }
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrollEventsSinceLog++
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> contentEventsSinceLog++
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> textEventsSinceLog++
+        }
+        if ((event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) &&
+            ocrPollingPackage == packageName
+        ) {
+            // Some Android scroll containers report a subtree content change rather
+            // than TYPE_VIEW_SCROLLED. Both indicate source activity; wake the
+            // unchanged-frame backoff without clearing screenshot-failure backoff.
+            val targetDelay = ocrBackoff.observeActivity()
+            if (!ocrInFlight) scheduleNextOcrPoll(packageName, targetDelay)
+        }
+        logAccessibilityEventSummary()
+        rearmLostOcrPollOnSourceEvent(packageName)
         pendingPackage = packageName
         pendingEventType = event.eventType
         handler.removeCallbacks(captureRunnable)
         handler.postDelayed(captureRunnable, COALESCE_DELAY_MS)
     }
 
+    private fun logAccessibilityEventSummary() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAccessibilitySummaryAt < ACCESSIBILITY_SUMMARY_INTERVAL_MS) return
+        lastAccessibilitySummaryAt = now
+        val scroll = scrollEventsSinceLog
+        val content = contentEventsSinceLog
+        val text = textEventsSinceLog
+        scrollEventsSinceLog = 0
+        contentEventsSinceLog = 0
+        textEventsSinceLog = 0
+        if (scroll + content + text == 0) return
+        logOcrDiagnostic(
+            "accessibility-events",
+            "Capture activity events scroll=$scroll content=$content text=$text",
+        )
+    }
+
+    /**
+     * Android normally preserves Handler callbacks, but an accessibility service
+     * interruption or future lifecycle path can cancel the poll independently of
+     * the current source marker. On API 29+, use the Handler's authoritative queue
+     * state to repair that mismatch on the next event from the same source.
+     */
+    private fun rearmLostOcrPollOnSourceEvent(packageName: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val pollScheduled = handler.hasCallbacks(ocrPollRunnable)
+        if (!OcrPollRecoveryPolicy.shouldRearm(
+                activeSourceMatches = ocrPollingPackage == packageName,
+                serviceDestroyed = serviceDestroyed,
+                requestInFlight = ocrInFlight,
+                pollCallbackScheduled = pollScheduled,
+            )
+        ) return
+
+        logOcrDiagnostic(
+            "poll-rearm-$packageName",
+            "OCR polling recovered reason=source_event_without_scheduled_poll",
+        )
+        scheduleNextOcrPoll(packageName, nextOcrPollDelay())
+    }
+
     override fun onInterrupt() {
+        Log.i(TAG, "accessibility capture interrupted ocrPollActive=${ocrPollingPackage != null}")
         handler.removeCallbacks(captureRunnable)
         handler.removeCallbacks(stabilityCheckRunnable)
         handler.removeCallbacks(ocrPollRunnable)
+        // The runnable is gone, so retaining its package would make the next
+        // accessibility event believe polling was already initialized and skip
+        // scheduling a replacement timer.
+        ocrPollingPackage = null
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(captureRunnable)
         handler.removeCallbacks(stabilityCheckRunnable)
         handler.removeCallbacks(ocrPollRunnable)
+        activeOcrRequestTimeout?.let(handler::removeCallbacks)
+        activeOcrRequestFinished?.set(true)
+        activeOcrRequestTimeout = null
+        activeOcrRequestFinished = null
         CaptureEventBus.unsubscribe(captureListener)
         duplicateHistoryStore?.close()
         duplicateHistoryStore = null
@@ -193,15 +305,23 @@ class AccessibilityCaptureService : AccessibilityService() {
             ocrPollingPackage = null
             lastOcrSnapshotPackage = null
             latestOcrBlocks = emptyList()
+            latestOcrLanguageEvidence = null
             handler.removeCallbacks(ocrPollRunnable)
             clearLastVisiblePackage(eventType)
             return
         }
         val root = sourceRootFor(eventPackage)
         if (root == null) {
+            if (ocrPollingPackage == eventPackage && !isExcluded(eventPackage)) {
+                // Preserve useful OCR state across a transiently unavailable
+                // accessibility root. The already-scheduled poll retries discovery.
+                logOcrDiagnostic("source-root-wait", "OCR capture waiting reason=source_root_temporarily_unavailable")
+                return
+            }
             ocrPollingPackage = null
             lastOcrSnapshotPackage = null
             latestOcrBlocks = emptyList()
+            latestOcrLanguageEvidence = null
             handler.removeCallbacks(ocrPollRunnable)
             clearLastVisiblePackage(eventType)
             publishSnapshot(eventPackage, eventType, emptyList())
@@ -218,15 +338,27 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         val candidates = mutableListOf<TextSnapshotBuilder.Candidate>()
         val sensitiveInputVisible = booleanArrayOf(false)
+        val sensitiveInputUnmaskable = booleanArrayOf(false)
+        val sensitiveInputMasks = mutableListOf<CaptureRect>()
         val unlabeledVisualRegions = linkedSetOf<String>()
         val visualNodeStats = IntArray(4)
         val rootScreenBounds = Rect()
         root.getBoundsInScreen(rootScreenBounds)
-        collectVisibleText(root, candidates, sensitiveInputVisible, unlabeledVisualRegions, visualNodeStats)
+        collectVisibleText(
+            root,
+            candidates,
+            sensitiveInputVisible,
+            sensitiveInputUnmaskable,
+            sensitiveInputMasks,
+            unlabeledVisualRegions,
+            visualNodeStats,
+        )
         val blocks = TextSnapshotBuilder.build(candidates)
         latestNativePackage = rootPackage
         latestNativeBlocks = blocks
         latestSensitiveInputVisible = sensitiveInputVisible[0]
+        latestSensitiveInputUnmaskable = sensitiveInputUnmaskable[0]
+        latestSensitiveInputMasks = sensitiveInputMasks.distinct()
         latestUnlabeledVisualRegions = unlabeledVisualRegions.size
         if (visualNodeStats[0] > 0) {
             logOcrDiagnostic(
@@ -236,15 +368,11 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         val targetTextAccessible = CaptureSourceFusion.hasConfidentTargetText(blocks, selectedLanguage())
         if (sensitiveInputVisible[0]) {
-            ocrPollingPackage = null
-            handler.removeCallbacks(ocrPollRunnable)
-            handler.removeCallbacks(stabilityCheckRunnable)
-            stabilityPackage = null
-            lastOcrSnapshotPackage = null
-            latestOcrBlocks = emptyList()
-            visiblePackages.observe(rootPackage, false)?.let { publishSnapshot(it, eventType, emptyList()) }
-            publishSnapshot(rootPackage, eventType, emptyList(), stabilityCheck, forcePublish)
-            return
+            logOcrDiagnostic(
+                "sensitive-mask-$rootPackage",
+                "Sensitive editable content excluded; OCR masks=${latestSensitiveInputMasks.size} " +
+                    "unmaskable=${latestSensitiveInputUnmaskable}",
+            )
         }
         val visibleBlocks = if (lastOcrSnapshotPackage == rootPackage) {
             CaptureSourceFusion.merge(blocks, latestOcrBlocks) // Keep OCR text stable between polling frames.
@@ -252,13 +380,21 @@ class AccessibilityCaptureService : AccessibilityService() {
         visiblePackages.observe(rootPackage, visibleBlocks.isNotEmpty()).let { previous ->
             previous?.let { publishSnapshot(it, eventType, emptyList()) }
         }
-        publishSnapshot(rootPackage, eventType, visibleBlocks, stabilityCheck, forcePublish)
+        publishSnapshot(
+            rootPackage,
+            eventType,
+            visibleBlocks,
+            stabilityCheck,
+            forcePublish,
+            languageEvidenceLanguage = latestOcrLanguageEvidence.takeIf { lastOcrSnapshotPackage == rootPackage },
+        )
         val shouldUseOcr = CapturePrivacyPolicy.shouldUseOcr(
             confidentTargetTextPresent = targetTextAccessible,
             unlabeledVisualRegionCount = latestUnlabeledVisualRegions,
-            sensitiveInputVisible = latestSensitiveInputVisible,
+            unmaskableSensitiveContentVisible = latestSensitiveInputUnmaskable,
         )
         if (!shouldUseOcr) {
+            logOcrDiagnostic("poll-stop-$rootPackage", "OCR polling stopped reason=accessible_target_text_available")
             ocrPollingPackage = null
             handler.removeCallbacks(ocrPollRunnable)
             lastOcrSnapshotPackage = null
@@ -266,6 +402,8 @@ class AccessibilityCaptureService : AccessibilityService() {
             if (ocrPollingPackage != rootPackage) {
                 ocrPollingPackage = rootPackage
                 ocrBackoff.reset()
+                ocrScreenshotRequestCount = 0
+                lastOcrScreenshotRequestAt = Long.MIN_VALUE
                 handler.removeCallbacks(ocrPollRunnable)
                 handler.postDelayed(ocrPollRunnable, nextOcrPollDelay())
             }
@@ -297,6 +435,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         stabilityCheck: Boolean = false,
         forcePublish: Boolean = false,
         source: String = "accessibility",
+        languageEvidenceLanguage: String? = null,
     ) {
         val rawText = groupedText(blocks)
         val key = "$packageName\u0000$rawText"
@@ -309,6 +448,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             source = source,
             applicationId = packageName,
             rawText = rawText,
+            languageEvidenceLanguage = languageEvidenceLanguage,
             isSnapshot = true,
             visibilityId = "android-active-window:$packageName",
             blocks = blocks,
@@ -350,27 +490,60 @@ class AccessibilityCaptureService : AccessibilityService() {
             rawText = event.rawText,
             contentId = event.contentId,
             languageHint = event.languageHint,
+            languageEvidenceLanguage = event.languageEvidenceLanguage,
             isSnapshot = event.isSnapshot,
             visibilityId = event.visibilityId,
+            textSegments = event.blocks.map { block ->
+                app.migaku.bridge.core.CaptureTextSegment(block.text, block.semanticGroupId)
+            },
         )
-        val ready = runCatching { gate.process(coreEvent, now) }.getOrElse { error ->
+        val gateResult = runCatching { gate.processWithDiagnostics(coreEvent, now) }.getOrElse { error ->
             Log.w(TAG, "shared capture filter rejected event (${error.javaClass.simpleName})")
             return
         }
-        ready.forEachIndexed { index, text ->
+        val gateDiagnostics = gateResult.diagnostics
+        if (gateDiagnostics.filterRejected > 0 || gateDiagnostics.belowConfidence > 0 ||
+            gateDiagnostics.suppressedDuplicate > 0 || gateDiagnostics.alreadyInFlight > 0 ||
+            gateDiagnostics.waitingForStability > 0 || gateDiagnostics.eligible > 0
+        ) {
+            logOcrDiagnostic(
+                "gate-${event.source}-${language.code}",
+                "capture gate source=${event.source} language=${language.code} filterRejected=${gateDiagnostics.filterRejected} " +
+                    "belowConfidence=${gateDiagnostics.belowConfidence} duplicate=${gateDiagnostics.suppressedDuplicate} " +
+                    "inFlight=${gateDiagnostics.alreadyInFlight} waiting=${gateDiagnostics.waitingForStability} " +
+                        "eligible=${gateDiagnostics.eligible} contextResolved=${gateDiagnostics.contextuallyResolved} " +
+                        "reasons=${gateDiagnostics.rejectionReasons}",
+            )
+        }
+        val ready = gateResult.ready
+        val deliveryUnits = CaptureDeliveryGrouper.group(
+            ready,
+            event.blocks.map { block ->
+                app.migaku.bridge.core.CaptureTextSegment(block.text, block.semanticGroupId)
+            },
+        )
+        deliveryUnits.forEachIndexed { index, unit ->
             // This is a Migaku Web reader feed handoff, not a parsing callback.
             val eventId = "capture-${event.eventId}-$index"
             val accepted = runCatching {
-                LocalReaderHostService.appendCapturedText(language.code, eventId, text)
+                LocalReaderHostService.appendCapturedText(language.code, eventId, unit.text)
             }.getOrElse { error ->
                 Log.w(TAG, "reader feed rejected capture (${error.javaClass.simpleName})")
                 false
             }
             if (accepted) {
-                gate.markDelivered(text, SystemClock.elapsedRealtime())
-                BridgeDashboardState.captureDelivered(event.applicationId, language.code, 1)
+                unit.acceptedCandidates.forEach { text ->
+                    gate.markDelivered(text, SystemClock.elapsedRealtime())
+                }
+                BridgeDashboardState.captureDelivered(
+                    event.applicationId,
+                    language.code,
+                    unit.acceptedCandidates.size,
+                )
             } else {
-                gate.markFailed(text, SystemClock.elapsedRealtime())
+                unit.acceptedCandidates.forEach { text ->
+                    gate.markFailed(text, SystemClock.elapsedRealtime())
+                }
                 BridgeDashboardState.captureFailed(event.applicationId, "reader service is not running")
             }
         }
@@ -400,6 +573,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             ocrPollingPackage = null
             lastOcrSnapshotPackage = null
             latestOcrBlocks = emptyList()
+            latestOcrLanguageEvidence = null
             clearLastVisiblePackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         } else {
             refreshActiveWindow()
@@ -432,6 +606,8 @@ class AccessibilityCaptureService : AccessibilityService() {
         root: AccessibilityNodeInfo,
         out: MutableList<TextSnapshotBuilder.Candidate>,
         sensitiveInputVisible: BooleanArray,
+        sensitiveInputUnmaskable: BooleanArray,
+        sensitiveInputMasks: MutableList<CaptureRect>,
         unlabeledVisualRegions: MutableSet<String>,
         visualNodeStats: IntArray,
     ) {
@@ -453,6 +629,23 @@ class AccessibilityCaptureService : AccessibilityService() {
                 val password = node.isPassword
                 if (editable || password) {
                     sensitiveInputVisible[0] = true
+                    val sensitiveBounds = Rect()
+                    node.getBoundsInScreen(sensitiveBounds)
+                    if (sensitiveBounds.isEmpty || !sensitiveBounds.intersect(rootBounds)) {
+                        sensitiveInputUnmaskable[0] = true
+                    } else {
+                        val maskMarginPx = (SENSITIVE_MASK_MARGIN_DP * resources.displayMetrics.density)
+                            .toInt()
+                            .coerceAtLeast(1)
+                        sensitiveBounds.inset(-maskMarginPx, -maskMarginPx)
+                        sensitiveBounds.intersect(rootBounds)
+                        sensitiveInputMasks += CaptureRect(
+                            sensitiveBounds.left,
+                            sensitiveBounds.top,
+                            sensitiveBounds.right,
+                            sensitiveBounds.bottom,
+                        )
+                    }
                     continue
                 }
                 val text = node.text?.toString().orEmpty()
@@ -586,17 +779,76 @@ class AccessibilityCaptureService : AccessibilityService() {
         ocrInFlight = true
         lastOcrAtElapsedMillis = now
         logOcrDiagnostic("request-$eventPackage", "OCR request package=$eventPackage script=${script.id} customModel=${customModelCode != null}")
-        val sourceRegion = CaptureWindowResolver.resolve(eventPackage, captureWindowInfos())
+        val sourceRegion = ocrCaptureRegionFor(eventPackage)
         if (sourceRegion == null || !CaptureWindowResolver.hasVisibleArea(sourceRegion)) {
             ocrInFlight = false
             logOcrDiagnostic("window-$eventPackage", "OCR skipped package=$eventPackage reason=source_window_unavailable")
             return
+        }
+        val requestInterval = if (lastOcrScreenshotRequestAt == Long.MIN_VALUE) null
+            else now - lastOcrScreenshotRequestAt
+        lastOcrScreenshotRequestAt = now
+        ocrScreenshotRequestCount++
+        if (ocrScreenshotRequestCount % 4 == 0) {
+            // Log only aggregate cadence metadata, without application names or text.
+            Log.i(TAG, "OCR screenshot cadence requests=$ocrScreenshotRequestCount intervalMs=$requestInterval")
+        }
+        val screenshotRequestOrdinal = ocrScreenshotRequestCount
+        val screenshotRequestStartedAt = now
+        val requestFinished = AtomicBoolean(false)
+        val requestStage = AtomicReference("screenshot")
+        lateinit var requestTimeout: Runnable
+        requestTimeout = Runnable {
+            if (!requestFinished.compareAndSet(false, true)) return@Runnable
+            if (activeOcrRequestFinished === requestFinished) {
+                activeOcrRequestFinished = null
+                activeOcrRequestTimeout = null
+            }
+            ocrInFlight = false
+            if (serviceDestroyed) return@Runnable
+            visualChangeDetector.reset()
+            ocrBackoff.observeFailure()
+            val retryDelay = if (ocrPollingPackage == eventPackage) {
+                scheduleNextOcrPoll(eventPackage, nextOcrPollDelay())
+            } else 0L
+            Log.w(TAG, "OCR request timed out package=$eventPackage stage=${requestStage.get()} " +
+                "timeoutMs=$OCR_REQUEST_TIMEOUT_MS retryDelayMs=$retryDelay")
+        }
+        activeOcrRequestFinished = requestFinished
+        activeOcrRequestTimeout = requestTimeout
+        handler.postDelayed(requestTimeout, OCR_REQUEST_TIMEOUT_MS)
+        fun finishRequest(
+            lines: List<TextSnapshotBuilder.Candidate>?,
+            failure: String?,
+            bitmap: Bitmap? = null,
+            requestedRegion: CaptureWindowRegion? = null,
+            requestedWindowScreenshot: Boolean? = null,
+        ) {
+            finishOcr(
+                eventPackage,
+                eventType,
+                language,
+                lines,
+                failure,
+                bitmap,
+                requestedRegion,
+                requestedWindowScreenshot,
+                requestFinished,
+                requestTimeout,
+                requestStage,
+            )
         }
         val useWindowScreenshot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             sourceRegion.windowId != null
         val displayId = Display.DEFAULT_DISPLAY
         val screenshotCallback = object : TakeScreenshotCallback {
             override fun onSuccess(screenshot: ScreenshotResult) {
+                if (requestFinished.get()) {
+                    screenshot.hardwareBuffer.close()
+                    return
+                }
+                val callbackStartedAt = SystemClock.elapsedRealtime()
+                requestStage.set("bitmap_copy")
                 var hardwareBitmap: Bitmap? = null
                 var bitmap: Bitmap? = null
                 try {
@@ -610,9 +862,10 @@ class AccessibilityCaptureService : AccessibilityService() {
                     }
                     hardwareBitmap?.recycle()
                     hardwareBitmap = null
+                    val bitmapReadyAt = SystemClock.elapsedRealtime()
                     val fullBitmap = bitmap
                     if (fullBitmap == null) {
-                        finishOcr(eventPackage, eventType, language, null, "bitmap_unavailable")
+                        finishRequest(null, "bitmap_unavailable")
                         return
                     }
                     val capture = cropOcrToActiveWindow(
@@ -621,37 +874,61 @@ class AccessibilityCaptureService : AccessibilityService() {
                         sourceRegion,
                         useWindowScreenshot,
                     )
+                    val cropReadyAt = SystemClock.elapsedRealtime()
                     if (capture == null) {
                         fullBitmap.recycle()
                         bitmap = null
-                        finishOcr(eventPackage, eventType, language, null, "source_window_unavailable")
+                        finishRequest(null, "source_window_unavailable")
                         return
                     }
                     if (capture.bitmap !== fullBitmap) fullBitmap.recycle()
                     val imageBitmap = capture.bitmap
                     bitmap = imageBitmap
-                    val thumbnail = Bitmap.createScaledBitmap(imageBitmap, VISUAL_THUMBNAIL_SIZE, VISUAL_THUMBNAIL_SIZE, true)
-                    val pixels = IntArray(VISUAL_THUMBNAIL_SIZE * VISUAL_THUMBNAIL_SIZE)
-                    thumbnail.getPixels(pixels, 0, VISUAL_THUMBNAIL_SIZE, 0, 0, VISUAL_THUMBNAIL_SIZE, VISUAL_THUMBNAIL_SIZE)
+                    val (thumbnailWidth, thumbnailHeight) = VisualChangeDetector.thumbnailSize(
+                        imageBitmap.width,
+                        imageBitmap.height,
+                        VISUAL_THUMBNAIL_LONGEST_EDGE,
+                    )
+                    val thumbnail = Bitmap.createScaledBitmap(imageBitmap, thumbnailWidth, thumbnailHeight, true)
+                    val pixels = IntArray(thumbnailWidth * thumbnailHeight)
+                    thumbnail.getPixels(pixels, 0, thumbnailWidth, 0, 0, thumbnailWidth, thumbnailHeight)
                     if (thumbnail !== imageBitmap) thumbnail.recycle()
+                    val fingerprintReadyAt = SystemClock.elapsedRealtime()
+                    logOcrFrameTimings(
+                        screenshotRequestOrdinal,
+                        screenshotRequestStartedAt,
+                        callbackStartedAt,
+                        bitmapReadyAt,
+                        cropReadyAt,
+                        fingerprintReadyAt,
+                    )
                     if (!visualChangeDetector.shouldProcess(
                             capture.geometryKey,
-                            VISUAL_THUMBNAIL_SIZE,
-                            VISUAL_THUMBNAIL_SIZE,
+                            thumbnailWidth,
+                            thumbnailHeight,
                             pixels,
                         )
                     ) {
                         imageBitmap.recycle()
                         bitmap = null
+                        if (!completeOcrRequest(requestFinished, requestTimeout)) return
                         ocrInFlight = false
+                        ocrBackoff.observeUnchangedFrame()
+                        val nextDelay = nextOcrPollDelay()
+                        if (ocrPollingPackage == eventPackage) {
+                            // Treat the cadence as request-to-request. Screenshot
+                            // latency already consumes part or all of this interval.
+                            scheduleNextOcrPoll(eventPackage, nextDelay)
+                        }
                         logOcrDiagnostic(
                             "unchanged-$eventPackage",
-                            "OCR skipped package=$eventPackage reason=unchanged_source_frame changedPermille=${(visualChangeDetector.lastChangedFraction * 1000).toInt()}",
+                            "OCR skipped package=$eventPackage reason=unchanged_source_frame changedPermille=${(visualChangeDetector.lastChangedFraction * 1000).toInt()} nextDelayMs=$nextDelay",
                         )
                         return
                     }
                     logOcrDiagnostic("image-$eventPackage", "OCR image ready package=$eventPackage crop=${imageBitmap.width}x${imageBitmap.height}")
                     if (customModelCode != null) {
+                        requestStage.set("recognition")
                         ocrExecutor.execute {
                             try {
                                 val lines = customTesseractEngine().recognize(customModelCode, imageBitmap)
@@ -660,60 +937,71 @@ class AccessibilityCaptureService : AccessibilityService() {
                                             line.bounds.left, line.bounds.top,
                                             line.bounds.right, line.bounds.bottom,
                                         )
+                                    val confidenceEvidence = OcrQualityEvidenceBuilder
+                                        .fromTesseractPercent(line.confidencePercent)
                                         TextSnapshotBuilder.Candidate(
                                             line.text,
                                             bounds.left, bounds.top, bounds.right, bounds.bottom,
                                             visible = true,
                                             editable = false,
                                             password = false,
-                                            confidence = line.confidence,
+                                            confidence = confidenceEvidence.value,
                                             semanticGroupId = "tesseract-line:${line.bounds.top}:${line.bounds.left}",
+                                            qualityEvidence = OcrQualityEvidence(lineConfidence = confidenceEvidence),
                                         )
                                     }
                                 logOcrDiagnostic("recognized-$eventPackage", "OCR engine completed package=$eventPackage lines=${lines.size} engine=custom")
-                                finishOcr(eventPackage, eventType, language, lines, null, imageBitmap, sourceRegion, useWindowScreenshot)
+                                finishRequest(lines, null, imageBitmap, sourceRegion, useWindowScreenshot)
                             } catch (error: Exception) {
-                                finishOcr(
-                                    eventPackage,
-                                    eventType,
-                                    language,
-                                    null,
-                                    "custom_ocr_failed:${error.javaClass.simpleName}",
-                                    imageBitmap,
-                                )
+                                finishRequest(null, "custom_ocr_failed:${error.javaClass.simpleName}", imageBitmap)
                             }
                         }
                         return
                     }
                     val image = InputImage.fromBitmap(imageBitmap, 0)
+                    requestStage.set("recognition")
                     checkNotNull(recognizer).process(image)
                         .addOnSuccessListener(ocrExecutor) { text ->
-                            var lineConfidenceUnavailable = 0
-                            var symbolConfidenceUnavailable = 0
+                            val gmsVersionName = runCatching {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo("com.google.android.gms", 0).versionName
+                            }.getOrNull()
+                            val mlKitCapability = MlKitMetadataCapability.fromPlayServicesVersionName(gmsVersionName)
+                            var lineConfidenceUnknown = 0
+                            var elementConfidenceUnknown = 0
+                            var symbolMetadataUnsupported = 0
+                            var elementCount = 0
                             var symbolCount = 0
                             val lines = text.textBlocks.flatMapIndexed { blockIndex, block -> block.lines.map { line -> blockIndex to line } }
                                 .mapNotNull { line ->
                                     val (blockIndex, recognizedLine) = line
                                     val value = recognizedLine.text.trim()
                                     val bounds = recognizedLine.boundingBox
-                                    val symbols = recognizedLine.elements.flatMap { it.symbols }
-                                    // ML Kit documents zero as the unavailable-confidence
-                                    // sentinel for some unbundled Play services versions.
-                                    // Preserve real positive measurements, but do not let
-                                    // unavailable metadata become a hard zero-quality score.
+                                    val elements = recognizedLine.elements
+                                    val symbols = elements.flatMap { it.symbols }
+                                    elementCount += elements.size
                                     symbolCount += symbols.size
-                                    val symbolConfidences = symbols.mapNotNull { symbol ->
-                                        symbol.confidence.toDouble().takeIf { score -> score > 0.0 }
-                                            ?: run { symbolConfidenceUnavailable++; null }
+                                    if (symbols.isEmpty()) symbolMetadataUnsupported++
+                                    val qualityEvidence = OcrQualityEvidenceBuilder.fromMlKit(
+                                        lineConfidence = recognizedLine.confidence.toDouble(),
+                                        elementConfidences = elements.map { it.confidence.toDouble() },
+                                        symbolConfidences = symbols.map { it.confidence.toDouble() },
+                                        capability = mlKitCapability,
+                                    )
+                                    val lineConfidence = qualityEvidence.lineConfidence?.value
+                                    if (qualityEvidence.lineConfidence?.availability != ConfidenceAvailability.AVAILABLE) {
+                                        lineConfidenceUnknown++
                                     }
-                                    val lineConfidence = recognizedLine.confidence.toDouble().takeIf { it > 0.0 }
-                                        ?: run { lineConfidenceUnavailable++; null }
+                                    if (qualityEvidence.elementMedianConfidence?.availability != ConfidenceAvailability.AVAILABLE) {
+                                        elementConfidenceUnknown++
+                                    }
                                     if (value.isEmpty() || bounds == null) null else TextSnapshotBuilder.Candidate(
                                         value, bounds.left, bounds.top, bounds.right, bounds.bottom,
                                         visible = true, editable = false, password = false,
                                         confidence = lineConfidence,
-                                        minimumSymbolConfidence = symbolConfidences.minOrNull(),
+                                        minimumSymbolConfidence = qualityEvidence.symbolMinimumConfidence?.value,
                                         semanticGroupId = "ocr-block:$blockIndex",
+                                        qualityEvidence = qualityEvidence,
                                     )
                                 }
                                 .map { line ->
@@ -729,23 +1017,26 @@ class AccessibilityCaptureService : AccessibilityService() {
                                 }
                             logOcrDiagnostic(
                                 "recognized-$eventPackage",
-                                "OCR engine completed package=$eventPackage lines=${lines.size} engine=mlkit symbolCount=$symbolCount lineConfidenceUnavailable=$lineConfidenceUnavailable symbolConfidenceUnavailable=$symbolConfidenceUnavailable",
+                                "OCR engine completed package=$eventPackage lines=${lines.size} engine=mlkit " +
+                                    "gmsMetadata=${mlKitCapability.lineAndElementConfidence.name.lowercase(Locale.ROOT)} " +
+                                    "lineConfidenceUnknown=$lineConfidenceUnknown elementConfidenceUnknown=$elementConfidenceUnknown " +
+                                    "symbolMetadataUnsupported=$symbolMetadataUnsupported elementCount=$elementCount symbolCount=$symbolCount",
                             )
-                            finishOcr(eventPackage, eventType, language, lines, null, imageBitmap, sourceRegion, useWindowScreenshot)
+                            finishRequest(lines, null, imageBitmap, sourceRegion, useWindowScreenshot)
                         }
                         .addOnFailureListener(ocrExecutor) { error ->
                             logOcrDiagnostic("engine-failed-$eventPackage", "OCR engine failed package=$eventPackage reason=${error.javaClass.simpleName}")
-                            finishOcr(eventPackage, eventType, language, null, "recognition_failed:${error.javaClass.simpleName}", imageBitmap)
+                            finishRequest(null, "recognition_failed:${error.javaClass.simpleName}", imageBitmap)
                         }
                 } catch (error: Exception) {
                     hardwareBitmap?.recycle()
                     bitmap?.recycle()
-                    finishOcr(eventPackage, eventType, language, null, "capture_failed:${error.javaClass.simpleName}")
+                    finishRequest(null, "capture_failed:${error.javaClass.simpleName}")
                 }
             }
 
             override fun onFailure(errorCode: Int) {
-                finishOcr(eventPackage, eventType, language, null, "screenshot_failed:$errorCode")
+                finishRequest(null, "screenshot_failed:$errorCode")
             }
         }
         if (useWindowScreenshot) {
@@ -754,10 +1045,10 @@ class AccessibilityCaptureService : AccessibilityService() {
                 "OCR capture package=$eventPackage mode=window windowId=${sourceRegion.windowId} bounds=${sourceRegion.bounds}",
             )
             runCatching {
-                takeScreenshotOfWindow(checkNotNull(sourceRegion.windowId), mainExecutor, screenshotCallback)
+                takeScreenshotOfWindow(checkNotNull(sourceRegion.windowId), ocrExecutor, screenshotCallback)
             }.onFailure { error ->
                 Log.w(TAG, "window screenshot request failed (${error.javaClass.simpleName})")
-                finishOcr(eventPackage, eventType, language, null, "window_screenshot_request_failed:${error.javaClass.simpleName}")
+                finishRequest(null, "window_screenshot_request_failed:${error.javaClass.simpleName}")
             }
         } else {
             logOcrDiagnostic(
@@ -765,10 +1056,10 @@ class AccessibilityCaptureService : AccessibilityService() {
                 "OCR capture package=$eventPackage mode=display_fallback bounds=${sourceRegion.bounds}",
             )
             runCatching {
-                takeScreenshot(displayId, mainExecutor, screenshotCallback)
+                takeScreenshot(displayId, ocrExecutor, screenshotCallback)
             }.onFailure { error ->
                 Log.w(TAG, "display screenshot request failed (${error.javaClass.simpleName})")
-                finishOcr(eventPackage, eventType, language, null, "screenshot_request_failed:${error.javaClass.simpleName}")
+                finishRequest(null, "screenshot_request_failed:${error.javaClass.simpleName}")
             }
         }
     }
@@ -778,6 +1069,24 @@ class AccessibilityCaptureService : AccessibilityService() {
         val transform: OcrCoordinateTransform,
         val geometryKey: String,
     )
+
+    private fun logOcrFrameTimings(
+        requestOrdinal: Int,
+        requestStartedAt: Long,
+        callbackStartedAt: Long,
+        bitmapReadyAt: Long,
+        cropReadyAt: Long,
+        fingerprintReadyAt: Long,
+    ) {
+        if (requestOrdinal % 4 != 0) return
+        Log.i(
+            TAG,
+            "OCR frame timing requestToCallbackMs=${callbackStartedAt - requestStartedAt} " +
+                "bitmapCopyMs=${bitmapReadyAt - callbackStartedAt} " +
+                "cropMs=${cropReadyAt - bitmapReadyAt} " +
+                "fingerprintMs=${fingerprintReadyAt - cropReadyAt}",
+        )
+    }
 
     /** Restrict OCR to the active source app's pane, masking other windows where present. */
     private fun cropOcrToActiveWindow(
@@ -863,6 +1172,23 @@ class AccessibilityCaptureService : AccessibilityService() {
             )
     }
 
+    private fun ocrCaptureRegionFor(packageName: String): CaptureWindowRegion? {
+        val region = CaptureWindowResolver.resolve(packageName, captureWindowInfos()) ?: return null
+        val sensitiveMasks = latestSensitiveInputMasks.takeIf { latestNativePackage == packageName }.orEmpty()
+        return if (sensitiveMasks.isEmpty()) region
+        else region.copy(masks = (region.masks + sensitiveMasks).distinct())
+    }
+
+    private fun completeOcrRequest(requestFinished: AtomicBoolean, requestTimeout: Runnable): Boolean {
+        if (!requestFinished.compareAndSet(false, true)) return false
+        handler.removeCallbacks(requestTimeout)
+        if (activeOcrRequestFinished === requestFinished) {
+            activeOcrRequestFinished = null
+            activeOcrRequestTimeout = null
+        }
+        return true
+    }
+
     private fun finishOcr(
         eventPackage: String,
         eventType: Int,
@@ -872,13 +1198,19 @@ class AccessibilityCaptureService : AccessibilityService() {
         bitmap: Bitmap? = null,
         requestedRegion: CaptureWindowRegion? = null,
         requestedWindowScreenshot: Boolean? = null,
+        requestFinished: AtomicBoolean,
+        requestTimeout: Runnable,
+        requestStage: AtomicReference<String>,
     ) {
         bitmap?.recycle()
+        requestStage.set(if (lines.isNullOrEmpty() || failure != null) "finalizing" else "language_identification")
         val finalize: (Set<String>) -> Unit = { evidenceGroups ->
-            finishOcrOnMain(
-                eventPackage, eventType, language, lines, failure,
-                requestedRegion, requestedWindowScreenshot, evidenceGroups,
-            )
+            if (completeOcrRequest(requestFinished, requestTimeout)) {
+                finishOcrOnMain(
+                    eventPackage, eventType, language, lines, failure,
+                    requestedRegion, requestedWindowScreenshot, evidenceGroups,
+                )
+            }
         }
         if (lines.isNullOrEmpty() || failure != null) finalize(emptySet())
         else identifyAmbiguousOcrGroupsAsync(language, lines, finalize)
@@ -909,8 +1241,30 @@ class AccessibilityCaptureService : AccessibilityService() {
                 visualChangeDetector.reset()
                 logOcrDiagnostic("failure-$eventPackage-$failure", "OCR fallback package=$eventPackage reason=$failure")
                 if (failure.startsWith("screenshot_failed:")) {
-                    ocrPollingPackage = null
-                    handler.removeCallbacks(ocrPollRunnable)
+                    val errorCode = failure.substringAfterLast(':').toIntOrNull()
+                    if (errorCode != null && CapturePrivacyPolicy.shouldRetryScreenshotFailure(errorCode)) {
+                        ocrBackoff.observeFailure()
+                        if (ocrPollingPackage == eventPackage) {
+                            val retryDelay = nextOcrPollDelay()
+                            val actualDelay = scheduleNextOcrPoll(eventPackage, retryDelay)
+                            logOcrDiagnostic(
+                                "screenshot-retry-$eventPackage-$errorCode",
+                                "OCR screenshot retry scheduled error=$errorCode delayMs=$actualDelay",
+                            )
+                        }
+                    } else {
+                        // A secure source must stay unprocessed, and lost accessibility
+                        // access cannot be repaired by repeatedly requesting screenshots.
+                        ocrPollingPackage = null
+                        handler.removeCallbacks(ocrPollRunnable)
+                        logOcrDiagnostic(
+                            "screenshot-suspend-$eventPackage-$errorCode",
+                            "OCR polling suspended after non-retryable screenshot failure error=$errorCode",
+                        )
+                    }
+                } else if (ocrPollingPackage == eventPackage) {
+                    ocrBackoff.observeFailure()
+                    scheduleNextOcrPoll(eventPackage, nextOcrPollDelay())
                 }
                 if (lastOcrSnapshotPackage == eventPackage) {
                     visiblePackages.observe(eventPackage, false)?.let {
@@ -922,7 +1276,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             }
             if (language != selectedLanguage()) return@post
             if (requestedRegion != null) {
-                val currentRegion = CaptureWindowResolver.resolve(eventPackage, captureWindowInfos())
+                val currentRegion = ocrCaptureRegionFor(eventPackage)
                 val currentWindowScreenshot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                     currentRegion?.windowId != null
                 if (!CaptureWindowResolver.sameCaptureGeometry(requestedRegion, currentRegion) ||
@@ -941,11 +1295,23 @@ class AccessibilityCaptureService : AccessibilityService() {
             if (currentRoot != null && currentPackage == eventPackage) {
                 val currentCandidates = mutableListOf<TextSnapshotBuilder.Candidate>()
                 val currentSensitive = booleanArrayOf(false)
+                val currentSensitiveUnmaskable = booleanArrayOf(false)
+                val currentSensitiveMasks = mutableListOf<CaptureRect>()
                 val currentVisualRegions = linkedSetOf<String>()
-                collectVisibleText(currentRoot, currentCandidates, currentSensitive, currentVisualRegions, IntArray(4))
+                collectVisibleText(
+                    currentRoot,
+                    currentCandidates,
+                    currentSensitive,
+                    currentSensitiveUnmaskable,
+                    currentSensitiveMasks,
+                    currentVisualRegions,
+                    IntArray(4),
+                )
                 latestNativePackage = eventPackage
                 latestNativeBlocks = TextSnapshotBuilder.build(currentCandidates)
                 latestSensitiveInputVisible = currentSensitive[0]
+                latestSensitiveInputUnmaskable = currentSensitiveUnmaskable[0]
+                latestSensitiveInputMasks = currentSensitiveMasks.distinct()
                 latestUnlabeledVisualRegions = currentVisualRegions.size
             } else if (currentRoot != null) {
                 @Suppress("DEPRECATION")
@@ -955,9 +1321,29 @@ class AccessibilityCaptureService : AccessibilityService() {
                 logOcrDiagnostic("stale-$eventPackage", "OCR result discarded requestedPackage=$eventPackage currentPackage=${currentPackage ?: "unavailable"} excluded=${isExcluded(currentPackage.orEmpty())}")
                 return@post
             }
+            if (requestedRegion != null && !CaptureWindowResolver.sameCaptureGeometry(
+                    requestedRegion,
+                    ocrCaptureRegionFor(eventPackage),
+                )
+            ) {
+                logOcrDiagnostic(
+                    "stale-mask-$eventPackage",
+                    "OCR result discarded package=$eventPackage reason=sensitive_mask_geometry_changed",
+                )
+                return@post
+            }
             val recognizedBlocks = TextSnapshotBuilder.build(lines.orEmpty())
             val ocrText = groupedText(recognizedBlocks)
             ocrBackoff.observe(ocrText)
+            if (ocrPollingPackage == eventPackage) {
+                val nextDelay = nextOcrPollDelay()
+                val actualDelay = scheduleNextOcrPoll(eventPackage, nextDelay)
+                logOcrDiagnostic(
+                    "poll-result-$eventPackage",
+                    "OCR poll state package=$eventPackage recognizedLines=${recognizedBlocks.size} " +
+                        "nextDelayMs=$actualDelay",
+                )
+            }
             val confidenceThreshold = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
                 .getInt(OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT, OcrAutoDeliveryPolicy.DEFAULT_MIN_LINE_CONFIDENCE_PERCENT)
                 .coerceIn(0, 100)
@@ -1001,20 +1387,26 @@ class AccessibilityCaptureService : AccessibilityService() {
                 latestNativePackage = eventPackage
                 latestNativeBlocks = emptyList()
                 latestSensitiveInputVisible = false
+                latestSensitiveInputUnmaskable = false
+                latestSensitiveInputMasks = emptyList()
             }
-            if (latestSensitiveInputVisible) {
-                logOcrDiagnostic("sensitive-$eventPackage", "OCR suppressed package=$eventPackage reason=sensitive_input_visible")
+            if (latestSensitiveInputUnmaskable) {
+                logOcrDiagnostic("sensitive-$eventPackage", "OCR suppressed reason=sensitive_input_bounds_unavailable")
                 ocrPollingPackage = null
                 handler.removeCallbacks(ocrPollRunnable)
                 if (lastOcrSnapshotPackage == eventPackage) {
                     lastOcrSnapshotPackage = null
                     latestOcrBlocks = emptyList()
+                    latestOcrLanguageEvidence = null
                     publishSnapshot(eventPackage, eventType, latestNativeBlocks, stabilityCheck = true, forcePublish = true)
                 }
                 return@post
             }
             latestOcrBlocks = ocrBlocks
             lastOcrSnapshotPackage = eventPackage.takeIf { ocrBlocks.isNotEmpty() }
+            latestOcrLanguageEvidence = language.code.takeIf {
+                ocrBlocks.isNotEmpty() && languageEvidenceGroups.isNotEmpty()
+            }
             val blocks = CaptureSourceFusion.merge(latestNativeBlocks, ocrBlocks)
             visiblePackages.observe(eventPackage, blocks.isNotEmpty())?.let {
                 publishSnapshot(it, eventType, emptyList())
@@ -1024,7 +1416,15 @@ class AccessibilityCaptureService : AccessibilityService() {
                 ocrBlocks.isNotEmpty() -> "ocr"
                 else -> "accessibility"
             }
-            publishSnapshot(eventPackage, eventType, blocks, stabilityCheck = true, forcePublish = true, source = source)
+            publishSnapshot(
+                eventPackage,
+                eventType,
+                blocks,
+                stabilityCheck = true,
+                forcePublish = true,
+                source = source,
+                languageEvidenceLanguage = latestOcrLanguageEvidence,
+            )
         }
     }
 
@@ -1044,12 +1444,12 @@ class AccessibilityCaptureService : AccessibilityService() {
             .coerceIn(0, 100)
         val groups = TextSnapshotBuilder.build(lines)
             .filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
-            .filter { filter.isContextuallyAmbiguous(it.text) }
+            .filter { filter.languageEvidenceReason(it.text) != null }
             .groupBy { it.semanticGroupId }
             .mapNotNull { (groupId, blocks) ->
                 val id = groupId ?: return@mapNotNull null
                 val text = blocks.joinToString("\n") { it.text }
-                if (filter.isContextuallyAmbiguous(text)) id to text else null
+                if (filter.languageEvidenceReason(text) != null) id to text else null
             }
             .take(MAX_LANGUAGE_ID_GROUPS_PER_PASS)
         if (groups.isEmpty()) {
@@ -1082,10 +1482,15 @@ class AccessibilityCaptureService : AccessibilityService() {
                         candidate.languageTag.substringBefore('-') to candidate.confidence
                     }
                     val text = groups.firstOrNull { it.first == id }?.second ?: return@mapNotNull null
-                    val ambiguousDecision = filter.processText(text).firstOrNull { !it.accepted }
-                        ?: return@mapNotNull null
-                    if (LanguageEvidencePolicy.canResolveAmbiguity(language, text, evidence, ambiguousDecision.reason)) id
-                    else null
+                    val evidenceReason = filter.languageEvidenceReason(text) ?: return@mapNotNull null
+                    val accepted = LanguageEvidencePolicy.canResolveAmbiguity(language, text, evidence, evidenceReason)
+                    val hypotheses = evidence.entries.sortedByDescending { it.value }.take(4)
+                        .joinToString(",") { (tag, score) -> "$tag:${"%.2f".format(Locale.ROOT, score)}" }
+                    logOcrDiagnostic(
+                        "language-id-score-${language.code}-$id",
+                        "OCR language evidence target=${language.code} reason=$evidenceReason candidates=$hypotheses resolved=$accepted",
+                    )
+                    if (accepted) id else null
                 }
                 onComplete(accepted.toSet())
             }
@@ -1198,10 +1603,27 @@ class AccessibilityCaptureService : AccessibilityService() {
         )
     }
 
+    /** Schedule against screenshot request start, not callback completion time. */
+    private fun scheduleNextOcrPoll(packageName: String, targetIntervalMillis: Long): Long {
+        if (ocrPollingPackage != packageName) return 0L
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (lastOcrScreenshotRequestAt == Long.MIN_VALUE) 0L
+            else (now - lastOcrScreenshotRequestAt).coerceAtLeast(0L)
+        val minimumInterval = CapturePrivacyPolicy.minimumOcrIntervalMillis(
+            DEFAULT_MIN_OCR_REQUEST_INTERVAL_MS,
+            ocrScanSpeedPercent(),
+            isSupplementalOcr(packageName),
+        )
+        val delay = OcrScanCadence.remainingDelayMillis(targetIntervalMillis, elapsed, minimumInterval)
+        handler.removeCallbacks(ocrPollRunnable)
+        handler.postDelayed(ocrPollRunnable, delay)
+        return delay
+    }
+
     private fun isSupplementalOcr(packageName: String): Boolean =
         latestNativePackage == packageName &&
             latestUnlabeledVisualRegions > 0 &&
-            !latestSensitiveInputVisible &&
+            !latestSensitiveInputUnmaskable &&
             CaptureSourceFusion.hasConfidentTargetText(latestNativeBlocks, selectedLanguage())
 
     private fun ocrScanSpeedPercent(): Int = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
@@ -1210,6 +1632,7 @@ class AccessibilityCaptureService : AccessibilityService() {
 
     companion object {
         private const val TAG = "MigakuCaptureProbe"
+        private const val SENSITIVE_MASK_MARGIN_DP = 4f
         private const val PREFERENCES = "capture_probe"
         private const val KEY_EXCLUDED_PACKAGES = "excluded_packages"
         private const val GROUPING_AGGRESSIVENESS_KEY = "grouping_aggressiveness"
@@ -1220,14 +1643,16 @@ class AccessibilityCaptureService : AccessibilityService() {
         const val KEY_DUPLICATE_TTL_MILLIS = "duplicate_ttl_millis"
         private const val COALESCE_DELAY_MS = 250L
         private const val DEFAULT_MIN_OCR_REQUEST_INTERVAL_MS = 700L
+        private const val OCR_REQUEST_TIMEOUT_MS = 15_000L
         private val VISUAL_CONTAINER_CLASS_MARKERS = setOf("ImageView", "SurfaceView", "TextureView", "VideoView")
         private val GENERIC_VISUAL_DESCRIPTIONS = setOf(
             "image", "photo", "picture", "graphic", "video", "图片", "圖像", "照片", "视频", "影片", "影像",
             "画像", "写真", "動画", "vidéo", "photo", "image",
         )
         private const val OCR_DIAGNOSTIC_INTERVAL_MS = 10_000L
+        private const val ACCESSIBILITY_SUMMARY_INTERVAL_MS = 10_000L
         private const val SCREEN_OFF_RECHECK_MS = 5_000L
-        private const val VISUAL_THUMBNAIL_SIZE = 64
+        private const val VISUAL_THUMBNAIL_LONGEST_EDGE = 128
         private const val MAX_LANGUAGE_ID_GROUPS_PER_PASS = 6
         private const val LANGUAGE_ID_TIMEOUT_MS = 900L
         private const val STABILITY_WINDOW_MS = StableTextCaptureGate.DEFAULT_STABILITY_WINDOW_MILLIS

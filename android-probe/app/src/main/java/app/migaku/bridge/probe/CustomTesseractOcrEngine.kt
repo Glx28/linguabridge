@@ -7,7 +7,7 @@ import com.googlecode.tesseract.android.TessBaseAPI
 internal data class CustomTesseractLine(
     val text: String,
     val bounds: Rect,
-    val confidence: Double?,
+    val confidencePercent: Double?,
 )
 
 /** Serialized, reusable Tesseract runtime for imported `.traineddata` models. */
@@ -36,7 +36,8 @@ internal class CustomTesseractOcrEngine(
                         result += CustomTesseractLine(
                             text = text,
                             bounds = bounds,
-                            confidence = iterator.confidence(lineLevel).toDouble().takeIf { it >= 0.0 },
+                            confidencePercent = iterator.confidence(lineLevel).toDouble()
+                                .takeIf { it.isFinite() && it in 0.0..100.0 },
                         )
                     }
                 }

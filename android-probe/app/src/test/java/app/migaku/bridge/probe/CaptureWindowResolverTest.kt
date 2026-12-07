@@ -60,6 +60,18 @@ class CaptureWindowResolverTest {
     }
 
     @Test
+    fun rejectsOcrResultWhenSensitiveFieldMaskMoves() {
+        val requested = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 500, 900), true, 4, windowId = 42),
+        ))!!.copy(masks = listOf(CaptureRect(10, 800, 490, 895)))
+        val current = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 500, 900), true, 4, windowId = 42),
+        ))!!.copy(masks = listOf(CaptureRect(10, 760, 490, 855)))
+
+        assertEquals(false, CaptureWindowResolver.sameCaptureGeometry(requested, current))
+    }
+
+    @Test
     fun ignoresWindowsBehindSourceButRejectsACompletelyCoveredSourcePane() {
         val source = CaptureWindowInfo("feed", CaptureRect(0, 0, 100, 100), true, 3)
         val behind = CaptureWindowResolver.resolve("feed", listOf(

@@ -52,6 +52,16 @@ internal class VisualChangeDetector(
         lastChangedFraction = 1.0
     }
 
+    companion object {
+        /** Downscale without squashing tall phone panes into a square. */
+        fun thumbnailSize(sourceWidth: Int, sourceHeight: Int, longestEdge: Int): Pair<Int, Int> {
+            require(sourceWidth > 0 && sourceHeight > 0 && longestEdge > 0)
+            val scale = longestEdge.toDouble() / maxOf(sourceWidth, sourceHeight)
+            return (sourceWidth * scale).toInt().coerceAtLeast(1) to
+                (sourceHeight * scale).toInt().coerceAtLeast(1)
+        }
+    }
+
     private fun changedFraction(previous: ByteArray, current: ByteArray): Double {
         if (previous.size != current.size) return 1.0
         var changed = 0
