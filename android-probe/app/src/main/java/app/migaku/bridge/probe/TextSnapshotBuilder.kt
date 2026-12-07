@@ -14,6 +14,7 @@ object TextSnapshotBuilder {
         val confidence: Double? = null,
         val minimumSymbolConfidence: Double? = null,
         val semanticGroupId: String? = null,
+        val qualityEvidence: OcrQualityEvidence? = null,
     )
 
     /** Stable within one accessibility snapshot; path disambiguates separate lists with the same row indexes. */
@@ -36,7 +37,19 @@ object TextSnapshotBuilder {
             .map { it.copy(text = normalizeBlock(it.text)) }
             .filter { it.text.isNotEmpty() }
             .sortedWith(compareBy<Candidate> { it.top }.thenBy { it.left }.thenBy { it.bottom })
-            .map { TextBlock(it.text, it.left, it.top, it.right, it.bottom, it.confidence, it.minimumSymbolConfidence, it.semanticGroupId) }
+            .map {
+                TextBlock(
+                    it.text,
+                    it.left,
+                    it.top,
+                    it.right,
+                    it.bottom,
+                    it.confidence,
+                    it.minimumSymbolConfidence,
+                    it.semanticGroupId,
+                    it.qualityEvidence,
+                )
+            }
             .distinctBy { listOf(it.text, it.left, it.top, it.right, it.bottom, it.semanticGroupId) }
             .toList()
         return removeAggregatedContainers(blocks)
@@ -141,7 +154,7 @@ object TextSnapshotBuilder {
             ?.coerceIn(MIN_GROUPING_AGGRESSIVENESS, MAX_GROUPING_AGGRESSIVENESS)
             ?: DEFAULT_GROUPING_AGGRESSIVENESS
         val lineGapRatio = DEFAULT_GROUP_GAP_HEIGHT_RATIO * (1f - intensity) + AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO * intensity
-        val ordered = blocks.sortedWith(compareBy<TextBlock> { it.top }.thenBy { it.left }.thenBy { it.bottom })
+        val ordered = orderSemanticGroupsForReading(blocks)
         val output = StringBuilder()
         var previous: TextBlock? = null
         for (block in ordered) {
@@ -161,6 +174,43 @@ object TextSnapshotBuilder {
             previous = block
         }
         return output.toString()
+    }
+
+    /**
+     * Keep semantically identified cards or OCR text blocks contiguous. A global
+     * y/x sort interleaves lines from adjacent columns (for example, a masonry feed)
+     * even when the capture adapter has already identified each card independently.
+     * Unidentified blocks retain the prior geometric reading order.
+     */
+    private fun orderSemanticGroupsForReading(blocks: List<TextBlock>): List<TextBlock> {
+        if (blocks.size < 2 || blocks.all { it.semanticGroupId == null }) {
+            return blocks.sortedWith(compareBy<TextBlock> { it.top }.thenBy { it.left }.thenBy { it.bottom })
+        }
+
+        data class GroupKey(val semanticId: String?, val ungroupedIndex: Int?)
+        data class PositionedBlock(val index: Int, val block: TextBlock)
+        data class SemanticGroup(val blocks: List<PositionedBlock>) {
+            val top: Int = this.blocks.minOf { positioned: PositionedBlock -> positioned.block.top }
+            val left: Int = this.blocks.minOf { positioned: PositionedBlock -> positioned.block.left }
+            val stableIndex: Int = this.blocks.minOf { positioned: PositionedBlock -> positioned.index }
+        }
+
+        return blocks.withIndex()
+            .map { PositionedBlock(it.index, it.value) }
+            .groupBy { positioned ->
+                val semanticId = positioned.block.semanticGroupId
+                if (semanticId == null) GroupKey(null, positioned.index) else GroupKey(semanticId, null)
+            }
+            .map { (_, members) -> SemanticGroup(members) }
+            .sortedWith(compareBy<SemanticGroup> { it.top }.thenBy { it.left }.thenBy { it.stableIndex })
+            .flatMap { group ->
+                group.blocks.sortedWith(
+                    compareBy<PositionedBlock> { it.block.top }
+                        .thenBy { it.block.left }
+                        .thenBy { it.block.bottom }
+                        .thenBy { it.index },
+                ).map { it.block }
+            }
     }
 
     fun normalize(text: String): String = text

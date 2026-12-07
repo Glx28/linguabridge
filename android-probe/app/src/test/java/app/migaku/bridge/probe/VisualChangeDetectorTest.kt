@@ -1,10 +1,19 @@
 package app.migaku.bridge.probe
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VisualChangeDetectorTest {
+    @Test
+    fun thumbnailPreservesPortraitAndLandscapeAspectRatios() {
+        assertEquals(80 to 128, VisualChangeDetector.thumbnailSize(1752, 2800, 128))
+        assertEquals(128 to 80, VisualChangeDetector.thumbnailSize(2800, 1752, 128))
+        assertEquals(128 to 128, VisualChangeDetector.thumbnailSize(900, 900, 128))
+        assertEquals(1 to 128, VisualChangeDetector.thumbnailSize(1, 2800, 128))
+    }
+
     @Test
     fun identicalFramesAreSkippedAndChangedFrameIsProcessed() {
         val detector = VisualChangeDetector()

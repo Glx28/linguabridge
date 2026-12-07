@@ -19,6 +19,31 @@ class TextSnapshotBuilderTest {
     }
 
     @Test
+    fun preservesConfidenceProvenanceThroughSnapshotConstruction() {
+        val evidence = OcrQualityEvidence(
+            lineConfidence = ConfidenceMeasurement(
+                .73,
+                ConfidenceSource.ML_KIT_LINE,
+                ConfidenceAvailability.AVAILABLE,
+            ),
+            symbolMinimumConfidence = ConfidenceMeasurement(
+                null,
+                ConfidenceSource.ML_KIT_SYMBOL_MINIMUM,
+                ConfidenceAvailability.UNSUPPORTED,
+            ),
+            elementCount = 3,
+        )
+
+        val block = TextSnapshotBuilder.build(listOf(
+            TextSnapshotBuilder.Candidate("OCR line", 1, 2, 30, 40, confidence = .73, qualityEvidence = evidence),
+        )).single()
+
+        assertEquals(evidence, block.qualityEvidence)
+        assertEquals(.73, block.qualityEvidence?.lineConfidence?.value!!, 0.0)
+        assertEquals(ConfidenceAvailability.UNSUPPORTED, block.qualityEvidence?.symbolMinimumConfidence?.availability)
+    }
+
+    @Test
     fun filtersSensitiveNodesNormalizesAndOrdersVisibleBlocks() {
         val result = TextSnapshotBuilder.build(listOf(
             TextSnapshotBuilder.Candidate("  Bonjour\nle monde  ", 10, 50, 200, 90),
@@ -141,6 +166,21 @@ class TextSnapshotBuilderTest {
     }
 
     @Test
+    fun keepsMulticolumnFeedCardsContiguousInsteadOfInterleavingTheirLines() {
+        val blocks = TextSnapshotBuilder.build(listOf(
+            TextSnapshotBuilder.Candidate("left card first line", 0, 0, 180, 20, semanticGroupId = "feed:item:left"),
+            TextSnapshotBuilder.Candidate("right card first line", 260, 12, 440, 32, semanticGroupId = "feed:item:right"),
+            TextSnapshotBuilder.Candidate("left card second line", 0, 48, 180, 68, semanticGroupId = "feed:item:left"),
+            TextSnapshotBuilder.Candidate("right card second line", 260, 64, 440, 84, semanticGroupId = "feed:item:right"),
+        ))
+
+        assertEquals(
+            "left card first line\nleft card second line\n\nright card first line\nright card second line",
+            TextSnapshotBuilder.groupedText(blocks, aggressiveness = 0f),
+        )
+    }
+
+    @Test
     fun groupingSliderPreservesMultilineTextInsideRecognizedTextBlocks() {
         val blocks = TextSnapshotBuilder.build(listOf(
             TextSnapshotBuilder.Candidate("first OCR line\nsecond OCR line", 0, 0, 160, 45),
@@ -198,7 +238,19 @@ class TextSnapshotBuilderTest {
             .map { it.copy(text = TextSnapshotBuilder.normalizeBlock(it.text)) }
             .filter { it.text.isNotEmpty() }
             .sortedWith(compareBy<TextSnapshotBuilder.Candidate> { it.top }.thenBy { it.left }.thenBy { it.bottom })
-            .map { TextBlock(it.text, it.left, it.top, it.right, it.bottom, it.confidence, it.minimumSymbolConfidence, it.semanticGroupId) }
+            .map {
+                TextBlock(
+                    it.text,
+                    it.left,
+                    it.top,
+                    it.right,
+                    it.bottom,
+                    it.confidence,
+                    it.minimumSymbolConfidence,
+                    it.semanticGroupId,
+                    it.qualityEvidence,
+                )
+            }
             .distinctBy { listOf(it.text, it.left, it.top, it.right, it.bottom, it.semanticGroupId) }
             .toList()
 

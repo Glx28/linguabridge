@@ -3,6 +3,23 @@ package app.migaku.bridge.core
 import java.util.LinkedHashMap
 import java.util.Locale
 
+/** Content-free explanation of the most recent snapshot's passage through the capture gate. */
+data class CaptureGateDiagnostics(
+    val filterRejected: Int = 0,
+    val belowConfidence: Int = 0,
+    val suppressedDuplicate: Int = 0,
+    val alreadyInFlight: Int = 0,
+    val waitingForStability: Int = 0,
+    val eligible: Int = 0,
+    val contextuallyResolved: Int = 0,
+    val rejectionReasons: Map<String, Int> = emptyMap(),
+)
+
+data class CaptureGateResult(
+    val ready: List<String>,
+    val diagnostics: CaptureGateDiagnostics,
+)
+
 /**
  * Stateful front gate for live capture adapters. It waits for a repeated,
  * unchanged target-language observation, then reserves exact text for delivery.
@@ -71,16 +88,42 @@ class StableTextCaptureGate(
 
     /** Returns newly eligible text only. No rejected or still-changing text is returned. */
     @Synchronized
-    fun process(event: CaptureEvent, nowElapsedMillis: Long): List<String> {
+    fun process(event: CaptureEvent, nowElapsedMillis: Long): List<String> =
+        processWithDiagnostics(event, nowElapsedMillis).ready
+
+    /** Like [process], with counts and rejection reasons but never candidate text. */
+    @Synchronized
+    fun processWithDiagnostics(event: CaptureEvent, nowElapsedMillis: Long): CaptureGateResult {
         require(nowElapsedMillis >= 0) { "monotonic time must be non-negative" }
         val decisions = filter.processText(event.rawText)
+        val contextuallySupportedText = contextuallySupportedText(event)
         val accepted = LinkedHashMap<String, String>()
-        decisions.asSequence()
-            .filter { it.accepted && it.confidence >= minimumConfidence }
-            .forEach { decision ->
-                val canonical = canonicalize(decision.text)
-                if (canonical.isNotEmpty()) accepted.putIfAbsent(canonical, decision.text)
+        val rejectionReasons = linkedMapOf<String, Int>()
+        var filterRejected = 0
+        var belowConfidence = 0
+        var contextuallyResolved = 0
+        decisions.forEach { decision ->
+            // Statistical language ID is evaluated over a semantic OCR group.
+            // Carry its result to this final gate only for the same target and
+            // only for filter decisions explicitly eligible for that evidence.
+            val statisticalEvidenceResolved =
+                event.languageEvidenceLanguage == target.code &&
+                    filter.languageEvidenceReason(decision.text) != null
+            val semanticContextResolved = decision.text in contextuallySupportedText
+            val languageEvidenceResolved = statisticalEvidenceResolved || semanticContextResolved
+            if (semanticContextResolved && !statisticalEvidenceResolved) contextuallyResolved++
+            when {
+                !decision.accepted && !languageEvidenceResolved -> {
+                    filterRejected++
+                    rejectionReasons[decision.reason] = (rejectionReasons[decision.reason] ?: 0) + 1
+                }
+                decision.confidence < minimumConfidence && !languageEvidenceResolved -> belowConfidence++
+                else -> {
+                    val canonical = canonicalize(decision.text)
+                    if (canonical.isNotEmpty()) accepted.putIfAbsent(canonical, decision.text)
+                }
             }
+        }
 
         val surface = event.visibilityId ?: "${event.applicationId}\u0000${event.source}"
         val block = event.contentId ?: event.applicationId
@@ -94,11 +137,18 @@ class StableTextCaptureGate(
         }
 
         val ready = ArrayList<String>()
+        var suppressedDuplicate = 0
+        var alreadyInFlight = 0
+        var waitingForStability = 0
         for ((canonical, displayText) in accepted) {
-            if (inFlight.containsKey(canonical)) continue
+            if (inFlight.containsKey(canonical)) {
+                alreadyInFlight++
+                continue
+            }
             val key = prefix + canonical
             if (isDuplicate(canonical, nowElapsedMillis)) {
                 pending.remove(key)
+                suppressedDuplicate++
                 continue
             }
             val candidate = pending[key]
@@ -108,15 +158,66 @@ class StableTextCaptureGate(
                     if (oldest != null) pending.remove(oldest)
                 }
                 pending[key] = Candidate(key, nowElapsedMillis, displayText)
+                waitingForStability++
                 continue
             }
             if (nowElapsedMillis - candidate.firstSeenAtMillis >= stabilityWindowMillis) {
                 pending.remove(key)
                 inFlight[canonical] = candidate
                 ready += candidate.displayText
+            } else {
+                waitingForStability++
             }
         }
-        return ready
+        return CaptureGateResult(
+            ready = ready,
+            diagnostics = CaptureGateDiagnostics(
+                filterRejected = filterRejected,
+                belowConfidence = belowConfidence,
+                suppressedDuplicate = suppressedDuplicate,
+                alreadyInFlight = alreadyInFlight,
+                waitingForStability = waitingForStability,
+                eligible = ready.size,
+                contextuallyResolved = contextuallyResolved,
+                rejectionReasons = rejectionReasons,
+            ),
+        )
+    }
+
+    /**
+     * Let a clearly target-language line resolve uncertain text only inside the
+     * same semantic card/message/OCR block. If identical uncertain text appears
+     * in multiple groups, abstain rather than leaking evidence between them.
+     */
+    private fun contextuallySupportedText(event: CaptureEvent): Set<String> {
+        val groups = event.textSegments.asSequence()
+            .filter { it.semanticGroupId != null && it.text.isNotBlank() }
+            .groupBy { it.semanticGroupId!! }
+        if (groups.isEmpty()) return emptySet()
+
+        val decisionsByGroup = groups.mapValues { (_, segments) ->
+            segments.flatMap { filter.processText(it.text) }
+        }
+        val supportedGroups = decisionsByGroup.filterValues { decisions ->
+            decisions.any { decision ->
+                decision.accepted && decision.confidence >= minimumConfidence &&
+                    filter.languageEvidenceReason(decision.text) == null
+            }
+        }.keys
+        if (supportedGroups.isEmpty()) return emptySet()
+
+        val groupIdsByUncertainText = linkedMapOf<String, MutableSet<String>>()
+        for ((groupId, decisions) in decisionsByGroup) {
+            for (decision in decisions) {
+                if (filter.languageEvidenceReason(decision.text) != null) {
+                    groupIdsByUncertainText.getOrPut(canonicalize(decision.text)) { linkedSetOf() }.add(groupId)
+                }
+            }
+        }
+        return groupIdsByUncertainText.asSequence()
+            .filter { (_, groupIds) -> groupIds.size == 1 && groupIds.single() in supportedGroups }
+            .map { (canonicalText, _) -> canonicalText }
+            .toSet()
     }
 
     @Synchronized

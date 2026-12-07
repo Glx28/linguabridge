@@ -16,6 +16,9 @@
             android:name=".GraphicSampleActivity"
             android:exported="false" />
         <activity
+            android:name=".GraphicFeedFixtureActivity"
+            android:exported="false" />
+        <activity
             android:name=".PartialGraphicSampleActivity"
             android:exported="false" />
     </application>

@@ -24,7 +24,12 @@ internal object OcrAutoDeliveryPolicy {
         val accepted = filter.processText(block.text).any { decision ->
             decision.accepted && decision.confidence >= StableTextCaptureGate.DEFAULT_MINIMUM_CONFIDENCE
         }
-        return accepted || contextAccepted && filter.isContextuallyAmbiguous(block.text)
+        // A group-level decision can resolve either an explicitly ambiguous
+        // line or a low-confidence selected-target prior (for example, a long
+        // Han-only OCR line). Keep the same admissible-reason policy here as
+        // in the async language-ID stage; otherwise a resolved line is still
+        // rejected by this final per-block gate.
+        return accepted || contextAccepted && filter.languageEvidenceReason(block.text) != null
     }
 
     fun accepts(

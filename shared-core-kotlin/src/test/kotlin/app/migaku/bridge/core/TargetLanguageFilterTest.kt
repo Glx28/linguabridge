@@ -2,6 +2,7 @@ package app.migaku.bridge.core
 
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -55,6 +56,16 @@ class TargetLanguageFilterTest {
     }
 
     @Test
+    fun longHanOnlyTextAcceptedBySelectedTargetPriorRequestsLanguageEvidence() {
+        val text = "周末我们去河边看日落，再买两杯热奶茶。"
+        val decision = TargetLanguageFilter(LearningLanguage.CHINESE).processText(text).single()
+        assertTrue(decision.accepted)
+        assertEquals("han-only-selected-target-prior", decision.reason)
+        assertEquals("han-only-selected-target-prior", TargetLanguageFilter(LearningLanguage.CHINESE).languageEvidenceReason(text))
+        assertEquals(null, TargetLanguageFilter(LearningLanguage.JAPANESE).languageEvidenceReason("今日は天気がいいです。"))
+    }
+
+    @Test
     fun normalizationPreservesAccentsAndUnicodeText() {
         assertEquals("C'est déjà l'été.", TargetLanguageFilter.normalize("C'est déjà l'été.\u200b"))
     }
@@ -67,6 +78,19 @@ class TargetLanguageFilterTest {
         assertEquals(japanese, TargetLanguageFilter.normalize(japanese))
         assertEquals(listOf(chinese), TargetLanguageFilter(LearningLanguage.CHINESE).processText(chinese).map(TextDecision::text))
         assertEquals(listOf(japanese), TargetLanguageFilter(LearningLanguage.JAPANESE).processText(japanese).map(TextDecision::text))
+    }
+
+    @Test
+    fun frenchDoesNotTreatAnyLatinDiacriticAsProofOfFrench() {
+        val french = TargetLanguageFilter(LearningLanguage.FRENCH)
+        assertTrue(french.processText("Bonjour").single().accepted)
+        assertTrue(french.processText("Café").single().accepted)
+        assertTrue(french.processText("Je connais Señor.").single().accepted)
+        assertTrue(french.processText("Ils sont partis.").single().accepted)
+        assertTrue(french.processText("J'ai terminé.").single().accepted)
+        assertTrue(french.processText("Ça va ?").single().accepted)
+        assertFalse(french.processText("Grüße").single().accepted)
+        assertFalse(french.processText("città").single().accepted)
     }
 
     private fun JSONArray.toStringList(): List<String> = (0 until length()).map { getString(it) }

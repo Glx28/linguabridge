@@ -62,6 +62,31 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         }
     }
 
+    /**
+     * Returns the filter reason when statistical language evidence can safely
+     * resolve this text. Includes long Han-only text accepted only by the
+     * selected-target prior, whose score is intentionally below the unattended
+     * delivery threshold.
+     */
+    fun languageEvidenceReason(text: String): String? {
+        val decisions = processText(text)
+        if (decisions.isEmpty()) return null
+        val allowed = when (target) {
+            LearningLanguage.CHINESE, LearningLanguage.JAPANESE -> setOf(
+                "rejected:ambiguous-han-only",
+                "han-only-selected-target-prior",
+            )
+            LearningLanguage.FRENCH -> setOf("rejected:ambiguous-latin-text")
+        }
+        if (decisions.any { decision ->
+                decision.reason !in allowed ||
+                    decision.reason == "han-only-selected-target-prior" &&
+                    decision.confidence >= StableTextCaptureGate.DEFAULT_MINIMUM_CONFIDENCE
+            }
+        ) return null
+        return decisions.first().reason
+    }
+
     private fun classifyFrench(text: String, han: Int, kana: Int): TextDecision {
         if (han + kana > 0) return reject(text, null, .98, "non-latin-script")
         val form = text.lowercase(Locale.ROOT).trim(*" \t\r\n.,;:!?…—–-()[]{}\"“”'’".toCharArray())
@@ -69,12 +94,29 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         val words = WORD.findAll(text).map { it.value.lowercase(Locale.ROOT).trim(' ', '\'', '’', '-', '_') }.toSet()
         val french = words.count { it in frenchWords }
         val english = words.count { it in englishMarkers }
+        val competingLanguageWordCount = words.count { it in otherLatinLanguageMarkers }
+        val hasCompetingLanguageMarker = competingLanguageWordCount > 0 ||
+            text.any { it in nonFrenchLatinMarkers }
+        // A shared French word such as "que" or "non" is not enough to
+        // override explicit evidence for Spanish, Italian, Portuguese or
+        // German. Keep ordinary mixed text eligible when it has multiple
+        // French lexical anchors; statistical language ID can resolve
+        // unmarked/short spans that remain ambiguous below.
+        if ((competingLanguageWordCount > 0 && competingLanguageWordCount >= french) ||
+            (hasCompetingLanguageMarker && french < 2)
+        ) {
+            return reject(text, null, .96, "other-latin-language-marker")
+        }
         val accents = text.count { it in frenchMarks }
         val latin = LATIN.containsMatchIn(text)
         if (!latin) return reject(text, null, .05, "no-latin-text")
         if (accents > 0) {
-            return if (english <= french) accept(text, "fr", if (french > 0 || words.size < 5) .82 else .72, "french-diacritic")
-            else reject(text, null, .8, "english-context")
+            if (english > 0 && english >= french) return reject(text, null, .8, "english-context")
+            if (french > 0) return accept(text, "fr", .82, "french-diacritic-and-lexical-context")
+            // Accents overlap across French, German, Italian and other languages.
+            // Unknown accented text stays ambiguous until there is lexical or
+            // statistical evidence, rather than being accepted from punctuation alone.
+            return reject(text, null, .44, "ambiguous-latin-text")
         }
         if (french >= 1 && french > english) return accept(text, "fr", minOf(.88, .66 + .08 * french), "french-lexical-cues")
         if (english > 0 && english >= french) return reject(text, null, minOf(.95, .72 + .04 * english), "english-context")
@@ -145,9 +187,20 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         private val LATIN = Regex("[A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]", RegexOption.IGNORE_CASE)
         private val WORD = Regex("[A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]+)*(?:-[A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]+)*")
         private val frenchMarks = "àâçéèêëîïôùûüÿœæÀÂÇÉÈÊËÎÏÔÙÛÜŸŒÆ".toSet()
-        private val frenchShortItems = setOf("bonjour", "merci", "oui", "non", "au revoir", "rendez-vous", "d'accord", "c'est", "c'est bon", "s'il vous plaît", "à bientôt", "j'aime", "j'adore", "mais")
+        private val frenchShortItems = setOf("bonjour", "merci", "oui", "non", "au revoir", "rendez-vous", "d'accord", "c'est", "c'est bon", "s'il vous plaît", "à bientôt", "j'aime", "j'adore", "mais", "café", "déjà", "école", "français", "très", "été", "ça", "où")
         private val FRENCH_SHORT = Regex("(?<![A-Za-zÀ-ÖØ-öø-ÿŒœÆæ])(?:${frenchShortItems.sortedByDescending(String::length).joinToString("|") { Regex.escape(it) }})(?:[,.!?…])?(?![A-Za-zÀ-ÖØ-öø-ÿŒœÆæ])", RegexOption.IGNORE_CASE)
-        private val frenchWords = setOf("alors", "avec", "bonjour", "c'est", "dans", "des", "elle", "elles", "est", "être", "fait", "je", "nous", "pas", "pour", "que", "qui", "quoi", "suis", "vous", "une", "mais", "parce", "comment", "pourquoi", "merci", "oui", "non", "le", "la", "les", "un", "du", "au", "aux", "mon", "ma", "mes", "ton", "ça", "rendez-vous", "aujourd'hui", "d'accord", "bientôt", "voilà", "très", "où", "quand")
+        private val frenchWords = setOf("alors", "avec", "bonjour", "c'est", "dans", "des", "elle", "elles", "il", "ils", "est", "être", "fait", "je", "j'ai", "nous", "on", "sont", "pas", "pour", "que", "qui", "quoi", "suis", "vous", "une", "mais", "parce", "comment", "pourquoi", "merci", "oui", "non", "le", "la", "les", "un", "du", "au", "aux", "mon", "ma", "mes", "ton", "ça", "connais", "sais", "rendez-vous", "aujourd'hui", "d'accord", "bientôt", "voilà", "très", "où", "quand", "déjà")
+        private val nonFrenchLatinMarkers = "ßãõñ¿¡äöåø".toSet()
+        private val otherLatinLanguageMarkers = setOf(
+            // German markers with a useful contrast against French.
+            "aber", "auch", "das", "dass", "der", "die", "ein", "eine", "für", "ich", "ist", "nicht", "schön", "und",
+            // Spanish words not shared with the French lexical cue list.
+            "hacer", "hoy", "mañana", "pero", "qué", "quiero", "quieres", "vayas", "vamos", "muy", "sé", "estoy", "estás",
+            // Portuguese forms whose spelling or common function words distinguish them.
+            "amanhã", "estou", "estão", "muito", "obrigada", "obrigado", "você", "vocês",
+            // Italian lexical markers; "non" alone remains potentially French.
+            "cosa", "oggi", "sono", "voglio", "grazie", "perché", "perche", "questo", "questa", "della",
+        )
         private val englishMarkers = setOf("the", "and", "this", "that", "with", "you", "your", "what", "when", "where", "is", "are", "for", "from", "but", "not", "i", "we", "they", "he", "she", "it", "my", "our", "their", "them", "these", "those", "there", "here", "then", "than", "to", "of", "by", "in", "at", "if", "because", "while", "although", "though", "would", "could", "should", "will", "can", "do", "does", "did", "have", "has", "had", "was", "were", "been", "being", "also", "just", "only", "very", "good", "bad", "test", "example", "article", "settings", "feature", "showed", "saw", "see", "like", "love", "think", "know", "want", "need", "make", "take", "get", "got", "said", "says", "tell", "told", "went", "go", "come", "came", "left", "use", "used", "open", "close", "right", "please", "hello", "thanks", "thank", "new", "old", "useful", "english", "sentence", "page", "screen", "button", "click", "check", "you'll", "you've", "you're", "you'd", "i'm", "i've", "i'll", "don't", "doesn't", "didn't", "it's", "we're", "they're", "he's", "she's", "can't", "won't")
         // Common simplified/traditional contrasts help short chat lines that contain
         // too little context for sentence-level language identification.

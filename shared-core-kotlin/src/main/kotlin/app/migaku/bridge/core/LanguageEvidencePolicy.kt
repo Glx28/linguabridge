@@ -9,7 +9,7 @@ object LanguageEvidencePolicy {
     private const val STRONG_TARGET_SCORE = 0.78
     private const val MIN_MARGIN = 0.18
 
-    /** Resolve only filter decisions that were explicitly marked ambiguous. */
+    /** Resolve only filter decisions explicitly marked ambiguous or prior-only. */
     fun canResolveAmbiguity(
         target: LearningLanguage,
         text: String,
@@ -30,11 +30,12 @@ object LanguageEvidencePolicy {
 
         val targetScore = evidence[target.code] ?: return false
         if (!targetScore.isFinite() || targetScore < STRONG_TARGET_SCORE) return false
-        val competingTargetScore = when (target) {
-            LearningLanguage.CHINESE -> evidence["ja"]
-            LearningLanguage.JAPANESE -> evidence["zh"]
-            LearningLanguage.FRENCH -> evidence["en"]
-        } ?: 0f
+        // Compare against every reported alternative, not only the most common
+        // pair. In particular, French must not win merely because English scored
+        // low when German, Spanish, Portuguese or Italian scored higher.
+        val competingTargetScore = evidence.asSequence()
+            .filter { (language, score) -> language != target.code && score.isFinite() }
+            .maxOfOrNull { (_, score) -> score } ?: 0f
         return targetScore - competingTargetScore >= MIN_MARGIN
     }
 
@@ -46,8 +47,8 @@ object LanguageEvidencePolicy {
     private fun isLatinLetter(char: Char): Boolean = char.isLetter() && char.code < 0x0250
 
     private val AMBIGUOUS_REASONS = mapOf(
-        LearningLanguage.CHINESE to setOf("rejected:ambiguous-han-only"),
-        LearningLanguage.JAPANESE to setOf("rejected:ambiguous-han-only"),
+        LearningLanguage.CHINESE to setOf("rejected:ambiguous-han-only", "han-only-selected-target-prior"),
+        LearningLanguage.JAPANESE to setOf("rejected:ambiguous-han-only", "han-only-selected-target-prior"),
         LearningLanguage.FRENCH to setOf("rejected:ambiguous-latin-text"),
     )
 }

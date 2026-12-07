@@ -64,6 +64,17 @@ class OcrAutoDeliveryPolicyTest {
         assertFalse(OcrAutoDeliveryPolicy.matchesLanguage(line, LearningLanguage.CHINESE, contextAccepted = false))
     }
 
+    @Test
+    fun statisticallyResolvedLongHanOnlyLinePassesTheFinalBlockGate() {
+        // This line has only a low-confidence selected-target prior until the
+        // grouped language identifier resolves Chinese versus Japanese.
+        val line = block("周末我们去河边看日落，再买两杯热奶茶。", 0.58, 0.31)
+        assertTrue(OcrAutoDeliveryPolicy.passesQuality(line, 30))
+        assertFalse(OcrAutoDeliveryPolicy.matchesLanguage(line, LearningLanguage.CHINESE))
+        assertTrue(OcrAutoDeliveryPolicy.matchesLanguage(line, LearningLanguage.CHINESE, contextAccepted = true))
+        assertFalse(OcrAutoDeliveryPolicy.matchesLanguage(line, LearningLanguage.CHINESE, contextAccepted = false))
+    }
+
     private fun block(text: String, confidence: Double? = null, symbolConfidence: Double? = null) =
         TextBlock(text, 0, 0, 100, 30, confidence, symbolConfidence)
 }
