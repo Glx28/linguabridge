@@ -13,11 +13,14 @@ internal data class CaptureWindowInfo(
     val bounds: CaptureRect,
     val applicationWindow: Boolean,
     val layer: Int,
+    val windowId: Int? = null,
 )
 
 internal data class CaptureWindowRegion(
     val bounds: CaptureRect,
     val masks: List<CaptureRect>,
+    /** Available only when the package has one unambiguous application window. */
+    val windowId: Int? = null,
 )
 
 internal object CaptureWindowResolver {
@@ -42,7 +45,11 @@ internal object CaptureWindowResolver {
             .map { it.bounds }
             .distinct()
             .toList()
-        return CaptureWindowRegion(sourceBounds, masks)
+        return CaptureWindowRegion(
+            sourceBounds,
+            masks,
+            windowId = sourceWindows.singleOrNull()?.windowId,
+        )
     }
 
     /** Coarse visibility test to avoid reading an app window completely covered by another app. */
@@ -56,4 +63,11 @@ internal object CaptureWindowResolver {
         }
         return false
     }
+
+    /** Reject OCR results when a pane moved, resized, changed identity, or gained an overlay. */
+    fun sameCaptureGeometry(first: CaptureWindowRegion, second: CaptureWindowRegion?): Boolean =
+        second != null &&
+            first.bounds == second.bounds &&
+            first.windowId == second.windowId &&
+            first.masks.toSet() == second.masks.toSet()
 }

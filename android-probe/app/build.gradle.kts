@@ -10,8 +10,8 @@ android {
         applicationId = "app.migaku.bridge.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1-preview"
+        versionCode = 3
+        versionName = "0.1.2-preview"
     }
 
     testOptions {
@@ -28,6 +28,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-japanese:16.0.2")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.2")
+    // Bundled language ID is immediately available offline and is used only as
+    // supporting evidence for longer OCR groups the heuristic filter marks ambiguous.
+    implementation("com.google.mlkit:language-id:17.0.6")
     // Optional user-imported Tesseract .traineddata models; ML Kit remains the default.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     testImplementation("junit:junit:4.13.2")

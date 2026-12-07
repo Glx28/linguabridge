@@ -4,18 +4,6 @@ LinguaBridge is an experimental, local-first bridge for capturing visible langua
 
 > **Preview software:** this is not yet a finished cross-platform product. Android has a usable capture preview. Windows and Linux currently have Python adapters and launch scripts rather than a packaged desktop application. OCR and language filtering need broader accuracy testing before unattended use.
 
-## Screenshots
-
-These screenshots were supplied for this project and are included with permission. The Xiaohongshu screenshot demonstrates a live split-screen capture; the others show the Android dashboard and settings.
-
-![Xiaohongshu and Migaku split-screen capture](docs/screenshots/4d5b9270201e27319aff09647cc5af12-2429072773.jpg)
-
-![LinguaBridge dashboard](docs/screenshots/lingua-top-check.png)
-
-![Capture and diagnostics settings](docs/screenshots/lingua-lang-check.png)
-
-![OCR model manager](docs/screenshots/linguabridge-languages.png)
-
 ## What works today
 
 - **Android preview:** AccessibilityService capture, language filtering and stabilization for Chinese, Japanese and French; a local reader; app exclusions; duplicate suppression; on-device OCR fallback; and a themed model manager.

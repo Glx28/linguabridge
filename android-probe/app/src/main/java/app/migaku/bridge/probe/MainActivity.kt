@@ -656,6 +656,31 @@ class MainActivity : Activity() {
         }
         card.addView(groupingSlider)
 
+        val confidence = preferences.getInt(
+            OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT,
+            OcrAutoDeliveryPolicy.DEFAULT_MIN_LINE_CONFIDENCE_PERCENT,
+        ).coerceIn(0, 100)
+        val confidenceLabel = label("OCR confidence threshold · $confidence%", 13f, TEXT, bold = true)
+        card.addView(confidenceLabel, params(top = 8))
+        card.addView(label("Lower values include less-certain OCR text; language filtering still applies.", 12f, SECONDARY), params(top = 2))
+        card.addView(SeekBar(this).apply {
+            max = 100
+            progress = confidence
+            contentDescription = "Minimum OCR line confidence. Lower values capture more uncertain text; higher values are stricter."
+            progressTintList = ColorStateList.valueOf(PURPLE)
+            thumbTintList = ColorStateList.valueOf(TEAL)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        preferences.edit().putInt(OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT, progress).apply()
+                        confidenceLabel.text = "OCR confidence threshold · $progress%"
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        })
+
         val speed = preferences.getInt(KEY_OCR_SCAN_SPEED, 50).coerceIn(0, 100)
         val speedLabel = label("OCR scan responsiveness · $speed%", 13f, TEXT, bold = true)
         card.addView(speedLabel, params(top = 8))

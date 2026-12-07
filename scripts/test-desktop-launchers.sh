@@ -6,14 +6,14 @@ launcher=$root/scripts/run-desktop-bridge.sh
 
 reader_output=$(
   "$launcher" --language ja --receiver reader --reader-port 19001 \
-    --minimum-confidence 0.7 --db '/tmp/migaku test/history.sqlite3' --log-dir '/tmp/migaku test/logs' --dry-run
+    --minimum-confidence 0.7 --db '/tmp/linguabridge test/history.sqlite3' --log-dir '/tmp/linguabridge test/logs' --dry-run
 )
 grep -Fq 'language=ja' <<<"$reader_output"
 grep -Fq -- '--reader-endpoint http://127.0.0.1:19001' <<<"$reader_output"
 grep -Fq -- '--minimum-confidence 0.7' <<<"$reader_output"
 grep -Fq -- 'kimochi_auto_ocr=on' <<<"$reader_output"
 grep -Fq -- '--db /tmp/bridge\ data/history.sqlite3' <<<"$reader_output" || \
-  grep -Fq -- '--db /tmp/migaku\ test/history.sqlite3' <<<"$reader_output"
+  grep -Fq -- '--db /tmp/linguabridge\ test/history.sqlite3' <<<"$reader_output"
 
 clipboard_output=$("$launcher" --language fr --receiver clipboard --dry-run)
 grep -Fq 'receiver=clipboard' <<<"$clipboard_output"

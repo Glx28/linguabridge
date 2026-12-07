@@ -112,6 +112,23 @@ class TextSnapshotBuilderTest {
     }
 
     @Test
+    fun groupingGapIsResolutionIndependentForSplitScreenAndResizedText() {
+        val normalScale = TextSnapshotBuilder.build(listOf(
+            TextSnapshotBuilder.Candidate("first", 0, 0, 120, 20),
+            TextSnapshotBuilder.Candidate("second", 0, 30, 120, 50),
+        ))
+        val doubledScale = TextSnapshotBuilder.build(listOf(
+            TextSnapshotBuilder.Candidate("first", 0, 0, 240, 40),
+            TextSnapshotBuilder.Candidate("second", 0, 60, 240, 100),
+        ))
+
+        assertEquals(TextSnapshotBuilder.groupedText(normalScale, .5f), TextSnapshotBuilder.groupedText(doubledScale, .5f))
+        assertEquals(TextSnapshotBuilder.groupedText(normalScale, 1f), TextSnapshotBuilder.groupedText(doubledScale, 1f))
+        assertEquals("first\nsecond", TextSnapshotBuilder.groupedText(normalScale, 0f))
+        assertEquals("first\n\nsecond", TextSnapshotBuilder.groupedText(normalScale, 1f))
+    }
+
+    @Test
     fun sliderPreservesSemanticPostBoundariesAtEverySetting() {
         val blocks = TextSnapshotBuilder.build(listOf(
             TextSnapshotBuilder.Candidate("first post", 0, 0, 120, 20, semanticGroupId = "feed:0"),

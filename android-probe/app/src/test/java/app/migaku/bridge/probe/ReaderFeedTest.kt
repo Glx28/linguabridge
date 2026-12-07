@@ -291,14 +291,21 @@ class ReaderFeedTest {
         assertTrue(html.contains("<html lang=\"fr\">"))
         assertTrue(html.contains("#0a002a"))
         assertTrue(html.contains("white-space:pre-line"))
-        assertTrue(html.contains("scrollIntoView({block:'end'"))
+        assertTrue(html.contains("scrollIntoView({block:'end',inline:'nearest',behavior:'smooth'}"))
+        assertTrue(html.contains("new ResizeObserver"))
+        assertTrue(html.contains("scheduleFollow()"))
+        assertTrue(html.contains("y<lastScrollY-2"))
+        assertFalse(html.contains("interactionUntil"))
         assertTrue(html.contains("followLatest"))
         assertTrue(html.contains("#202047"))
         assertTrue(html.contains("<article id=\"reading-feed\""))
-        assertTrue(html.contains("id=\"reader-status-toggle\" class=\"reader-status\""))
+        assertTrue(html.contains("<lingua-reader-controls></lingua-reader-controls>"))
+        assertTrue(html.contains("attachShadow({mode:'open'})"))
+        assertTrue(html.contains("controls.innerHTML=`<style>"))
+        assertTrue(html.contains("id=\"reader-status-toggle\" class=\"status\""))
         assertTrue(html.contains("aria-expanded=\"false\""))
         assertTrue(html.contains("id=\"reader-status-details\" hidden"))
-        assertTrue(html.contains("top:max(.5rem,env(safe-area-inset-top));right:1rem"))
+        assertTrue(html.contains("lingua-reader-controls{position:fixed;top:max(.5rem,env(safe-area-inset-top));right:1rem"))
         assertTrue(html.contains("padding:3.5rem 1.5rem 4rem"))
         assertTrue(html.contains("statusToggle.addEventListener('click'"))
         assertTrue(html.contains("p.textContent=event.text"))
@@ -317,6 +324,9 @@ class ReaderFeedTest {
             assertTrue(html.contains("<html lang=\"$language\">"))
             assertTrue(html.contains("id=\"state\" role=\"status\" aria-live=\"polite\">$label · Connecting</span>"))
             assertTrue(html.contains("aria-label=\"$label reader status: Connecting\""))
+            assertTrue(html.contains("<lingua-reader-controls></lingua-reader-controls>"))
+            assertTrue(script.contains("attachShadow({mode:'open'})"))
+            assertTrue(script.contains("const status=controls.querySelector('#state')"))
             assertTrue(script.contains("statusDetails.hidden=!expanded"))
             assertTrue(script.contains("/api/current?language=${'$'}{lang}&after=${'$'}{lastSequence}"))
             assertTrue(script.contains("if(event.action==='replace')feed.replaceChildren();"))
@@ -331,6 +341,19 @@ class ReaderFeedTest {
             assertFalse(script.contains("feed.replaceChildren();const p"))
             assertFalse(script.contains("window.location"))
         }
+    }
+
+    @Test
+    fun readerControlsAreOutsideTheMigakuReadableLightDom() {
+        val html = readerHtml("zh", "a".repeat(48))
+        val lightDom = html.substringBefore("<script>")
+        assertTrue(lightDom.contains("<lingua-reader-controls></lingua-reader-controls>"))
+        assertFalse(lightDom.contains("Chinese · Connecting"))
+        assertFalse(lightDom.contains("Clear text"))
+        assertFalse(lightDom.contains("reader-status-toggle"))
+        assertFalse(lightDom.contains("reader-clear"))
+        assertTrue(html.contains("Chinese · Connecting"))
+        assertTrue(html.contains("Clear text"))
     }
 
     @Test

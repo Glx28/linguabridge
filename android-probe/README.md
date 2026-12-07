@@ -62,7 +62,7 @@ OCR script recognition does not itself provide language filtering or Migaku pars
 
 - Accessibility trees differ between applications and may omit rendered text.
 - OCR accuracy varies with font, orientation, contrast, and model quality. Vertical Japanese, manga, stylized games, and battery impact need broader testing.
-- A live Xiaohongshu split-screen test confirmed that fresh accessible source text was within its visible pane. That run did not trigger screenshot OCR fallback; pixels-only split-screen crop alignment still needs a dedicated test.
+- Split-screen behavior depends on Android's accessible window geometry. Pixels-only crop alignment and accuracy across a representative range of layouts still need broader testing.
 - Android can delay background work or WebView updates. Doze, process death, and long-duration delivery are not guaranteed.
 - Only Chinese, Japanese, and French are routed as automatic learning targets, even where OCR models recognize additional scripts.
 - This Android module is a preview; it does not yet provide a polished distribution/update channel or a production support commitment.

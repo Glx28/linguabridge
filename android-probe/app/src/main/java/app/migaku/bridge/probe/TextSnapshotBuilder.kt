@@ -140,8 +140,7 @@ object TextSnapshotBuilder {
         val intensity = aggressiveness.takeIf(Float::isFinite)
             ?.coerceIn(MIN_GROUPING_AGGRESSIVENESS, MAX_GROUPING_AGGRESSIVENESS)
             ?: DEFAULT_GROUPING_AGGRESSIVENESS
-        val minimumGap = (DEFAULT_MIN_GROUP_GAP_PX * (1f - intensity) + AGGRESSIVE_MIN_GROUP_GAP_PX * intensity).toInt()
-        val lineHeightRatio = DEFAULT_GROUP_GAP_HEIGHT_RATIO * (1f - intensity) + AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO * intensity
+        val lineGapRatio = DEFAULT_GROUP_GAP_HEIGHT_RATIO * (1f - intensity) + AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO * intensity
         val ordered = blocks.sortedWith(compareBy<TextBlock> { it.top }.thenBy { it.left }.thenBy { it.bottom })
         val output = StringBuilder()
         var previous: TextBlock? = null
@@ -149,10 +148,13 @@ object TextSnapshotBuilder {
             val prior = previous
             if (prior != null) {
                 val verticalGap = block.top - prior.bottom
-                val lineHeight = maxOf(1, prior.bottom - prior.top)
+                val priorLineHeight = maxOf(1, prior.bottom - prior.top)
+                val currentLineHeight = maxOf(1, block.bottom - block.top)
+                val localLineHeight = maxOf(1f, (priorLineHeight + currentLineHeight) / 2f)
                 val semanticBoundary = prior.semanticGroupId != block.semanticGroupId &&
                     (prior.semanticGroupId != null || block.semanticGroupId != null)
-                val visualBoundary = verticalGap > maxOf(minimumGap, (lineHeight * lineHeightRatio).toInt())
+                val normalizedGap = verticalGap / localLineHeight
+                val visualBoundary = normalizedGap > lineGapRatio
                 output.append(if (semanticBoundary || visualBoundary) "\n\n" else "\n")
             }
             output.append(block.text)
@@ -183,8 +185,6 @@ object TextSnapshotBuilder {
     const val DEFAULT_GROUPING_AGGRESSIVENESS = 0f
     const val MIN_GROUPING_AGGRESSIVENESS = 0f
     const val MAX_GROUPING_AGGRESSIVENESS = 1f
-    private const val DEFAULT_MIN_GROUP_GAP_PX = 36
-    private const val AGGRESSIVE_MIN_GROUP_GAP_PX = 2
     private const val DEFAULT_GROUP_GAP_HEIGHT_RATIO = 1.6f
     private const val AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO = 0.05f
 }

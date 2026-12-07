@@ -26,6 +26,40 @@ class CaptureWindowResolverTest {
     }
 
     @Test
+    fun returnsScreenshotWindowIdOnlyWhenPackageWindowIsUnambiguous() {
+        val unique = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(20, 100, 520, 900), true, 4, windowId = 42),
+        ))
+        assertEquals(42, unique?.windowId)
+
+        val ambiguous = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(20, 100, 520, 900), true, 4, windowId = 42),
+            CaptureWindowInfo("feed", CaptureRect(20, 100, 520, 900), true, 5, windowId = 43),
+        ))
+        assertNull(ambiguous?.windowId)
+    }
+
+    @Test
+    fun detectsWindowGeometryChangesBeforeAcceptingOcrResults() {
+        val requested = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 500, 900), true, 4, windowId = 42),
+            CaptureWindowInfo("overlay", CaptureRect(0, 100, 80, 160), false, 5),
+        ))!!
+        val sameGeometryDifferentEnumerationOrder = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("overlay", CaptureRect(0, 100, 80, 160), false, 5),
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 500, 900), true, 4, windowId = 42),
+        ))!!
+        val resized = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 500, 700), true, 4, windowId = 42),
+            CaptureWindowInfo("overlay", CaptureRect(0, 100, 80, 160), false, 5),
+        ))!!
+
+        assertEquals(true, CaptureWindowResolver.sameCaptureGeometry(requested, sameGeometryDifferentEnumerationOrder))
+        assertEquals(false, CaptureWindowResolver.sameCaptureGeometry(requested, resized))
+        assertEquals(false, CaptureWindowResolver.sameCaptureGeometry(requested, null))
+    }
+
+    @Test
     fun ignoresWindowsBehindSourceButRejectsACompletelyCoveredSourcePane() {
         val source = CaptureWindowInfo("feed", CaptureRect(0, 0, 100, 100), true, 3)
         val behind = CaptureWindowResolver.resolve("feed", listOf(

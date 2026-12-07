@@ -399,29 +399,42 @@ internal fun readerHtml(language: String, token: String): String {
 *{box-sizing:border-box}html,body{min-height:100%;margin:0;background:var(--bg);color:var(--text)}
 body{font:400 1.25rem/1.8 Inter,system-ui,-apple-system,"Noto Sans SC","Noto Sans JP",sans-serif}
 main{max-width:59.25rem;margin:0 auto;padding:3.5rem 1.5rem 4rem}
-.reader-top{position:fixed;top:max(.5rem,env(safe-area-inset-top));right:1rem;z-index:4;display:flex;align-items:flex-start;gap:.2rem;pointer-events:none}
-.reader-status{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:.55rem;width:2.75rem;height:2.75rem;margin:0;padding:0;border:0;border-radius:999px;background:transparent;color:var(--secondary);font-family:inherit;font-size:.8rem;font-weight:600;line-height:1.2;letter-spacing:.015em;cursor:pointer;box-shadow:none}
-.reader-status[aria-expanded=true]{width:auto;min-height:2.5rem;height:auto;padding:.5rem .8rem;border:1px solid var(--divider);border-radius:999px 0 0 999px;background:rgba(43,43,96,.9);box-shadow:0 3px 12px rgba(0,0,0,.14);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
-.reader-status:focus-visible{outline:2px solid var(--purple);outline-offset:3px}
-.reader-clear{pointer-events:auto;min-height:2.5rem;margin:0;padding:.45rem .75rem;border:1px solid var(--divider);border-left:0;border-radius:0 999px 999px 0;background:rgba(43,43,96,.9);color:var(--text);font-family:inherit;font-size:.75rem;font-weight:600;line-height:1.2;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.14);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}.reader-clear[hidden]{display:none}.reader-clear:focus-visible{outline:2px solid var(--purple);outline-offset:3px}
-.reader-status__details{display:flex;align-items:center;gap:.55rem;white-space:nowrap}
-.reader-status__details[hidden]{display:none}
-.reader-status__language{color:var(--text)}.reader-status__dot{flex:none;width:.5rem;height:.5rem;border-radius:50%;background:var(--teal);box-shadow:0 0 0 .18rem rgba(0,199,164,.14)}
-.reader-status[data-connection=reconnecting] .reader-status__dot{background:var(--rose);box-shadow:0 0 0 .18rem rgba(254,70,112,.14)}
+lingua-reader-controls{position:fixed;top:max(.5rem,env(safe-area-inset-top));right:1rem;z-index:4;display:block;pointer-events:none}
 #reading-feed p{margin:0;padding:0 0 2rem;line-height:1.8;overflow-wrap:anywhere;white-space:pre-line}#reading-feed p+p{padding-top:1rem}
-</style></head><body><header class="reader-top"><button id="reader-status-toggle" class="reader-status" type="button" aria-expanded="false" aria-controls="reader-status-details" aria-label="$label reader status: Connecting"><span class="reader-status__dot" aria-hidden="true"></span><span class="reader-status__details" id="reader-status-details" hidden><span id="state" role="status" aria-live="polite">$label · Connecting</span></span></button><button id="reader-clear" class="reader-clear" type="button" aria-label="Clear this language's reader text" hidden>Clear text</button></header>
+html{scroll-padding-bottom:2rem}
+</style></head><body><lingua-reader-controls></lingua-reader-controls>
 <main><article id="reading-feed" aria-label="Captured reading text"></article></main>
 <script>(()=>{
-const lang="$language", token="$token", feed=document.querySelector('#reading-feed'), status=document.querySelector('#state'), statusToggle=document.querySelector('#reader-status-toggle'), statusDetails=document.querySelector('#reader-status-details'), clearButton=document.querySelector('#reader-clear');
+const lang="$language", token="$token", feed=document.querySelector('#reading-feed');
+// Keep operational controls in a shadow tree. Migaku's embedded Readability parser
+// clones/traverses the light DOM and intentionally does not ingest UI from shadow roots.
+// The native buttons remain accessible to assistive technology and keyboard users.
+const controls=document.querySelector('lingua-reader-controls').attachShadow({mode:'open'});
+controls.innerHTML=`<style>
+:host{pointer-events:none;color:#fff;font:600 .8rem/1.2 Inter,system-ui,-apple-system,sans-serif}
+.top{display:flex;align-items:flex-start;gap:.2rem;pointer-events:none}
+.status{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:.55rem;width:2.75rem;height:2.75rem;margin:0;padding:0;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.6);font:inherit;letter-spacing:.015em;cursor:pointer;box-shadow:none}
+.status[aria-expanded=true]{width:auto;min-height:2.5rem;height:auto;padding:.5rem .8rem;border:1px solid rgba(255,255,255,.19);border-radius:999px 0 0 999px;background:rgba(43,43,96,.9);box-shadow:0 3px 12px rgba(0,0,0,.14);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.status:focus-visible,.clear:focus-visible{outline:2px solid #b272ff;outline-offset:3px}
+.details{display:flex;align-items:center;gap:.55rem;white-space:nowrap}.details[hidden],.clear[hidden]{display:none}
+.dot{flex:none;width:.5rem;height:.5rem;border-radius:50%;background:#00c7a4;box-shadow:0 0 0 .18rem rgba(0,199,164,.14)}
+.status[data-connection=reconnecting] .dot{background:#fe4670;box-shadow:0 0 0 .18rem rgba(254,70,112,.14)}
+.clear{pointer-events:auto;min-height:2.5rem;margin:0;padding:.45rem .75rem;border:1px solid rgba(255,255,255,.19);border-left:0;border-radius:0 999px 999px 0;background:rgba(43,43,96,.9);color:#fff;font:600 .75rem/1.2 Inter,system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.14);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+</style><header class="top"><button id="reader-status-toggle" class="status" type="button" aria-expanded="false" aria-controls="reader-status-details" aria-label="$label reader status: Connecting"><span class="dot" aria-hidden="true"></span><span class="details" id="reader-status-details" hidden><span id="state" role="status" aria-live="polite">$label · Connecting</span></span></button><button id="reader-clear" class="clear" type="button" aria-label="Clear this language's reader text" hidden>Clear text</button></header>`;
+const status=controls.querySelector('#state'), statusToggle=controls.querySelector('#reader-status-toggle'), statusDetails=controls.querySelector('#reader-status-details'), clearButton=controls.querySelector('#reader-clear');
 statusToggle.addEventListener('click',()=>{const expanded=statusToggle.getAttribute('aria-expanded')!=='true';statusToggle.setAttribute('aria-expanded',String(expanded));statusDetails.hidden=!expanded;clearButton.hidden=!expanded;});
 clearButton.addEventListener('click',async()=>{if(!confirm('Clear all captured text for this language from the reader?'))return;clearButton.disabled=true;try{const response=await fetch('/api/capture',{method:'POST',headers,body:JSON.stringify({language:lang,action:'clear',event_id:`clear-${'$'}{lang}-${'$'}{crypto.randomUUID()}`,text:''})});if(!response.ok)throw new Error(`HTTP ${'$'}{response.status}`);setStatus('Cleared');}catch(error){setStatus('Clear failed');status.dataset.error=error.message;}finally{clearButton.disabled=false;}});
 const setStatus=value=>{status.textContent='$label · '+value;statusToggle.dataset.connection=value==='Live'?'live':'reconnecting';statusToggle.setAttribute('aria-label','$label reader status: '+value);};
-const clientId=`android-reader-${'$'}{lang}-${'$'}{crypto.randomUUID()}`;let lastSequence=0,followLatest=true,interactionUntil=0;
+const clientId=`android-reader-${'$'}{lang}-${'$'}{crypto.randomUUID()}`;let lastSequence=0,followLatest=true,lastScrollY=window.scrollY,autoFollowUntil=0,followTimer=0;
 const headers={'content-type':'application/json','X-Bridge-Token':token};
 const nearBottom=()=>document.documentElement.scrollHeight-(window.scrollY+window.innerHeight)<96;
-const pauseFollow=()=>{interactionUntil=Date.now()+3500;};
-for(const name of ['pointerdown','touchstart','keydown','selectionchange'])document.addEventListener(name,pauseFollow,{passive:true});
-window.addEventListener('scroll',()=>{followLatest=nearBottom();},{passive:true});
+const scrollLatest=()=>{if(!followLatest)return;const latest=feed.lastElementChild;if(!latest)return;autoFollowUntil=Date.now()+1000;latest.scrollIntoView({block:'end',inline:'nearest',behavior:'smooth'});lastScrollY=window.scrollY;};
+const scheduleFollow=()=>{if(!followLatest)return;clearTimeout(followTimer);requestAnimationFrame(()=>{scrollLatest();followTimer=setTimeout(scrollLatest,160);setTimeout(scrollLatest,450);});};
+window.addEventListener('scroll',()=>{const y=window.scrollY;if(Date.now()<=autoFollowUntil&&y>=lastScrollY-2){lastScrollY=y;return;}if(y<lastScrollY-2)followLatest=false;else if(nearBottom())followLatest=true;lastScrollY=y;},{passive:true});
+// Migaku annotates incoming paragraphs asynchronously and can change line wrapping
+// after the first scroll. Follow those layout changes while the reader is following
+// the latest capture, without moving someone who has deliberately scrolled upward.
+if('ResizeObserver'in window){let resizeTimer=0;new ResizeObserver(()=>{if(followLatest){clearTimeout(resizeTimer);resizeTimer=setTimeout(scheduleFollow,60);}}).observe(feed);}
 const ack=(stage,sequence)=>fetch('/api/ack',{method:'POST',headers,body:JSON.stringify({client_id:clientId,stage,sequence})}).catch(()=>{});
 async function poll(){try{
 const response=await fetch(`/api/current?language=${'$'}{lang}&after=${'$'}{lastSequence}`,{cache:'no-store'});if(!response.ok)throw new Error(`HTTP ${'$'}{response.status}`);
@@ -433,7 +446,7 @@ let added=false;
 for(const event of snapshot.events){lastSequence=Math.max(lastSequence,event.sequence);if(event.action==='clear'){feed.replaceChildren();continue;}if(event.action==='replace')feed.replaceChildren();
 if(event.action==='remove'){document.querySelector(`[data-capture-id="${'$'}{CSS.escape(event.event_id)}"]`)?.remove();continue;}
 const p=document.createElement('p');p.dataset.captureId=event.event_id;p.dataset.sequence=String(event.sequence);p.textContent=event.text;feed.append(p);added=true;}
-if(added&&followLatest&&Date.now()>=interactionUntil)feed.lastElementChild?.scrollIntoView({block:'end',behavior:'smooth'});
+if(added&&followLatest)scheduleFollow();
 if(snapshot.events.length)ack('dom_inserted',lastSequence);setStatus('Live');status.dataset.sequence=String(lastSequence);
 }catch(error){setStatus('Reconnecting');status.dataset.error=error.message;}finally{setTimeout(poll,750);}}
 poll();})();</script></body></html>"""
