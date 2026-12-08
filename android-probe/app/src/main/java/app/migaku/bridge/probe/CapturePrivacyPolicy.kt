@@ -18,8 +18,9 @@ internal object CapturePrivacyPolicy {
         confidentTargetTextPresent: Boolean,
         unlabeledVisualRegionCount: Int,
         unmaskableSensitiveContentVisible: Boolean,
+        tuningPreviewRequested: Boolean = false,
     ): Boolean = !unmaskableSensitiveContentVisible &&
-        (!confidentTargetTextPresent || unlabeledVisualRegionCount > 0)
+        (tuningPreviewRequested || !confidentTargetTextPresent || unlabeledVisualRegionCount > 0)
 
     fun minimumOcrIntervalMillis(
         defaultIntervalMillis: Long,

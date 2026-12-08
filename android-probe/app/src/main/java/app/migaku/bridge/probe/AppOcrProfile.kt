@@ -94,6 +94,10 @@ object AppOcrProfileCodec {
     fun withSuppressedTextRules(current: AppOcrOverrides, rules: Set<String>): AppOcrOverrides =
         current.copy(suppressedTextRules = rules.takeIf { it.isNotEmpty() })
 
+    /** Old Auto calibrate releases wrote text-specific rules; they must not survive as silent filters. */
+    fun withoutSuppressedTextRules(current: AppOcrOverrides): AppOcrOverrides =
+        current.copy(suppressedTextRules = null)
+
     private fun JSONObject.optNullableInt(key: String): Int? =
         if (!has(key) || isNull(key)) null else optInt(key).takeIf { it in 0..100 }
 }
@@ -106,12 +110,14 @@ object AppOcrProfileStore {
     const val KEY_GLOBAL_SCAN_SPEED = "ocr_scan_speed"
     const val KEY_GLOBAL_MIN_TEXT_HEIGHT = "ocr_min_text_height_dp"
     const val KEY_GLOBAL_LANGUAGE_FILTER = "ocr_language_filter_percent"
+    private const val KEY_AUTO_CALIBRATION_RULE_MIGRATION = "auto_calibration_rules_removed_v1"
 
     fun overrides(context: Context, packageName: String): AppOcrOverrides =
         allOverrides(context)[packageName] ?: AppOcrOverrides()
 
     fun effective(context: Context, packageName: String): AppOcrProfile {
         val preferences = context.getSharedPreferences("capture_probe", Context.MODE_PRIVATE)
+        removeLegacyAutoCalibrationRules(context, preferences)
         val global = AppOcrProfile(
             confidencePercent = preferences.getInt(
                 OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT,
@@ -159,4 +165,18 @@ object AppOcrProfileStore {
         AppOcrProfileCodec.decodeAll(
             context.getSharedPreferences("capture_probe", Context.MODE_PRIVATE).getString(KEY_PROFILES, null),
         )
+
+    private fun removeLegacyAutoCalibrationRules(
+        context: Context,
+        preferences: android.content.SharedPreferences,
+    ) {
+        if (preferences.getBoolean(KEY_AUTO_CALIBRATION_RULE_MIGRATION, false)) return
+        val cleaned = allOverrides(context).mapValues { (_, profile) ->
+            AppOcrProfileCodec.withoutSuppressedTextRules(profile)
+        }.filterValues { it != AppOcrOverrides() }
+        preferences.edit()
+            .putString(KEY_PROFILES, AppOcrProfileCodec.encodeAll(cleaned))
+            .putBoolean(KEY_AUTO_CALIBRATION_RULE_MIGRATION, true)
+            .apply()
+    }
 }

@@ -35,6 +35,13 @@ class CapturePrivacyPolicyTest {
     }
 
     @Test
+    fun appTuningRequestsOcrEvenWhenAccessibleTargetTextExistsButStillHonorsSensitiveContent() {
+        assertFalse(CapturePrivacyPolicy.shouldUseOcr(true, 0, false))
+        assertTrue(CapturePrivacyPolicy.shouldUseOcr(true, 0, false, tuningPreviewRequested = true))
+        assertFalse(CapturePrivacyPolicy.shouldUseOcr(true, 0, true, tuningPreviewRequested = true))
+    }
+
+    @Test
     fun supplementalOcrHasABoundedCadenceEvenAtMaximumSpeed() {
         assertTrue(CapturePrivacyPolicy.minimumOcrIntervalMillis(700, 100, true) >= 2_500)
         assertTrue(CapturePrivacyPolicy.ocrPollDelayMillis(1_000, 100, true) >= 2_500)

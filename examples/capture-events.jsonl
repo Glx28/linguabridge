@@ -1,2 +1,2 @@
-{"event_id":"sample-1","timestamp":1000.0,"source":"fixture","application_id":"rpg.exe","content_id":"dialogue-42","raw_text":"English menu\n私は新しい本を読みます。"}
-{"event_id":"sample-2","timestamp":1000.8,"source":"fixture","application_id":"rpg.exe","content_id":"dialogue-42","raw_text":"English menu\n私は新しい本を読みます。"}
+{"event_id":"sample-1","timestamp":1000.0,"source":"fixture","application_id":"synthetic.rpg.fixture","content_id":"dialogue-42","raw_text":"私は自動テスト用の例文を読みます。"}
+{"event_id":"sample-2","timestamp":1000.8,"source":"fixture","application_id":"synthetic.rpg.fixture","content_id":"dialogue-42","raw_text":"私は自動テスト用の例文を読みます。"}

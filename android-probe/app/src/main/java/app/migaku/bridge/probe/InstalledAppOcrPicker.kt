@@ -17,6 +17,7 @@ internal object InstalledAppOcrPicker {
         activity: Activity,
         selectedPackage: String?,
         excludedPackages: Set<String>,
+        mode: AppCaptureListMode,
         onSelect: (InstalledAppOption) -> Unit,
     ) {
         val density = activity.resources.displayMetrics.density
@@ -81,11 +82,11 @@ internal object InstalledAppOcrPicker {
                     setTextColor(0xFFECECF2.toInt())
                     setTypeface(typeface, Typeface.BOLD)
                 })
-                val blocked = app.packageName in excludedPackages
+                val blocked = CapturePackagePolicy.isExcluded(app.packageName, activity.packageName, excludedPackages, mode)
                 info.addView(TextView(activity).apply {
                     text = when {
-                        app.packageName == selectedPackage -> "Selected${if (blocked) " · excluded" else ""}"
-                        blocked -> "Excluded · enable in Excluded apps to capture"
+                        app.packageName == selectedPackage -> "Selected${if (blocked) " · not active for capture" else ""}"
+                        blocked -> "Not active for capture · change App capture rules"
                         else -> app.packageName
                     }
                     textSize = 11f

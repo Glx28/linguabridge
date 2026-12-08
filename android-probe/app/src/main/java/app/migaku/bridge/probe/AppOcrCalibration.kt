@@ -101,7 +101,6 @@ data class OcrCalibrationResult(
     val keepGroupsUnmatched: Int,
     val seeLessGroupsUnmatched: Int,
     val splitGroupsUnmatched: Int,
-    val suppressedTextRulesAdded: Set<String>,
     val satisfied: Boolean,
     val explanation: String,
 ) {
@@ -122,34 +121,55 @@ object AppOcrCalibrationPolicy {
         val hides = usable.filter { it.label == OcrGroupLabel.SEE_LESS }
         val splitGroups = usable.filter { it.label == OcrGroupLabel.SPLIT }
         if (keeps.isEmpty() && hides.isEmpty() && splitGroups.isEmpty()) return null
-        val rulesAdded = hides.flatMap { group -> group.lines.flatMap { OcrTextSegmentationPolicy.rulesFor(it.text) } }
-            .toSet() - current.suppressedTextRules
-        val resultingRules = current.suppressedTextRules + rulesAdded
-
-        var best: Pair<Int, Int>? = null
+        var bestHeight = current.minimumTextHeightDp
+        var bestConfidence = current.confidencePercent
         var bestLanguageFilter = current.languageFilterPercent
+        var bestKept = -1
+        var bestHidden = -1
         var bestCost = Int.MAX_VALUE
+        // Precompute the first language-slider value at which each line passes.
+        // Then explore actual decision boundaries for each height/confidence pair.
+        // Keep retention is the primary objective; within that, hide as many See
+        // less groups as possible, then prefer the smallest slider movement.
+        val languageFloor = usable.flatMap(LabeledOcrGroup::lines).associateWith { line ->
+            if (line.languageContextAccepted) 0 else {
+                (0..100).firstOrNull { line.passesLanguageFilter(it) } ?: 101
+            }
+        }
         for (heightThreshold in 0..60) {
             for (confidenceThreshold in 0..100) {
-                for (languageFilter in 0..100) {
-                    val keepPass = keeps.all { group -> group.lines.any {
-                        it.passes(heightThreshold, confidenceThreshold, languageFilter) &&
-                            !OcrTextSegmentationPolicy.isSuppressed(it.text, resultingRules)
-                    } }
-                    if (!keepPass) continue
-                    val hidePass = hides.all { group -> group.lines.none {
-                        it.passes(heightThreshold, confidenceThreshold, languageFilter) &&
-                            !OcrTextSegmentationPolicy.isSuppressed(it.text, resultingRules)
-                    } }
-                    if (!hidePass) continue
-
-                    // Prefer the smallest combined change to the current profile.
+                val keepFloors = keeps.map { group ->
+                    group.lines.asSequence()
+                        .filter { it.passesQuality(heightThreshold, confidenceThreshold) }
+                        .minOfOrNull { languageFloor.getValue(it) } ?: 101
+                }
+                val hideFloors = hides.map { group ->
+                    group.lines.asSequence()
+                        .filter { it.passesQuality(heightThreshold, confidenceThreshold) }
+                        .minOfOrNull { languageFloor.getValue(it) } ?: 101
+                }
+                val languageCandidates = buildSet {
+                    add(current.languageFilterPercent.coerceIn(0, 100))
+                    add(0)
+                    add(100)
+                    keepFloors.filterTo(this) { it in 0..100 }
+                    hideFloors.filterTo(this) { it in 0..100 }
+                    hideFloors.mapNotNullTo(this) { (it - 1).takeIf { value -> value in 0..100 } }
+                }
+                for (languageFilter in languageCandidates) {
+                    val kept = keepFloors.count { it <= languageFilter }
+                    val hidden = hideFloors.count { it > languageFilter }
                     val cost = kotlin.math.abs(heightThreshold - current.minimumTextHeightDp) * 10_201 +
                         kotlin.math.abs(confidenceThreshold - current.confidencePercent) * 101 +
                         kotlin.math.abs(languageFilter - current.languageFilterPercent)
-                    if (cost < bestCost) {
-                        best = heightThreshold to confidenceThreshold
+                    if (kept > bestKept || kept == bestKept && hidden > bestHidden ||
+                        kept == bestKept && hidden == bestHidden && cost < bestCost
+                    ) {
+                        bestHeight = heightThreshold
+                        bestConfidence = confidenceThreshold
                         bestLanguageFilter = languageFilter
+                        bestKept = kept
+                        bestHidden = hidden
                         bestCost = cost
                     }
                 }
@@ -163,29 +183,25 @@ object AppOcrCalibrationPolicy {
             } ?: -1
         }
 
-        val target = best
-        val filtersRequested = keeps.isNotEmpty() || hides.isNotEmpty()
-        val filtersSatisfied = !filtersRequested || target != null
-        // Calibrate independent controls independently. An impossible Split mark must not
-        // prevent a valid text-size/confidence/language adjustment from being applied.
-        val chosen = target ?: (current.minimumTextHeightDp to current.confidencePercent)
-        val chosenLanguageFilter = if (target != null) bestLanguageFilter else current.languageFilterPercent
+        // Filtering and grouping are calibrated independently. Never sacrifice a
+        // Keep group merely to remove more See less groups when an equally good
+        // Keep-preserving configuration exists.
+        val chosen = bestHeight to bestConfidence
+        val chosenLanguageFilter = bestLanguageFilter
         val resultingGrouping = if (bestGrouping >= 0) bestGrouping else current.groupingPercent
         val currentKeep = keeps.count { group -> group.lines.any {
-            it.passes(chosen.first, chosen.second, chosenLanguageFilter) &&
-                !OcrTextSegmentationPolicy.isSuppressed(it.text, resultingRules)
+            it.passes(chosen.first, chosen.second, chosenLanguageFilter)
         } }
         val currentHide = hides.count { group -> group.lines.none {
-            it.passes(chosen.first, chosen.second, chosenLanguageFilter) &&
-                !OcrTextSegmentationPolicy.isSuppressed(it.text, resultingRules)
+            it.passes(chosen.first, chosen.second, chosenLanguageFilter)
         } }
         val separatedSplits = splitGroups.count { it.formsSeparateGroups(resultingGrouping) }
         val unmatchedKeeps = keeps.size - currentKeep
         val unmatchedHides = hides.size - currentHide
         val unmatchedSplits = splitGroups.size - separatedSplits
         val splittingSatisfied = unmatchedSplits == 0
-        val satisfied = (filtersSatisfied || (!filtersRequested && unmatchedKeeps == 0 && unmatchedHides == 0)) && splittingSatisfied
-        val changed = rulesAdded.isNotEmpty() || chosen.first != current.minimumTextHeightDp || chosen.second != current.confidencePercent ||
+        val satisfied = unmatchedKeeps == 0 && unmatchedHides == 0 && splittingSatisfied
+        val changed = chosen.first != current.minimumTextHeightDp || chosen.second != current.confidencePercent ||
             chosenLanguageFilter != current.languageFilterPercent || resultingGrouping != current.groupingPercent
         return OcrCalibrationResult(
             minimumTextHeightDp = chosen.first,
@@ -199,10 +215,15 @@ object AppOcrCalibrationPolicy {
             keepGroupsUnmatched = unmatchedKeeps,
             seeLessGroupsUnmatched = unmatchedHides,
             splitGroupsUnmatched = unmatchedSplits,
-            suppressedTextRulesAdded = rulesAdded,
             satisfied = satisfied,
-            explanation = if (changed) "Applied the settings that can be calibrated from this sample." else
-                "No settings changed for this sample.",
+            explanation = when {
+                satisfied && changed -> "Adjusted the sliders to keep the marked examples and remove the See less examples."
+                satisfied -> "The current settings already match the marked examples."
+                changed && unmatchedKeeps == 0 ->
+                    "Applied the best slider fit while keeping every Keep example; some See less examples share the same OCR traits."
+                changed -> "Applied the best available slider fit. Review the Keep examples that could not be retained."
+                else -> "The current sliders already give the best separation measurable from this sample."
+            },
         )
     }
 
@@ -211,22 +232,25 @@ object AppOcrCalibrationPolicy {
         val hides = groups.filter { it.label == OcrGroupLabel.SEE_LESS }
         val splits = groups.filter { it.label == OcrGroupLabel.SPLIT }
         val filtersSatisfied = keeps.all { group -> group.lines.any {
-            it.passes(profile.minimumTextHeightDp, profile.confidencePercent, profile.languageFilterPercent) &&
-                !OcrTextSegmentationPolicy.isSuppressed(it.text, profile.suppressedTextRules)
+            it.passes(profile.minimumTextHeightDp, profile.confidencePercent, profile.languageFilterPercent)
         } } && hides.all { group -> group.lines.none {
-            it.passes(profile.minimumTextHeightDp, profile.confidencePercent, profile.languageFilterPercent) &&
-                !OcrTextSegmentationPolicy.isSuppressed(it.text, profile.suppressedTextRules)
+            it.passes(profile.minimumTextHeightDp, profile.confidencePercent, profile.languageFilterPercent)
         } }
         return filtersSatisfied &&
-            splits.all { it.formsSeparateGroups(profile.groupingPercent) } &&
-            keeps.all { group -> group.lines.any { !OcrTextSegmentationPolicy.isSuppressed(it.text, profile.suppressedTextRules) } }
+            splits.all { it.formsSeparateGroups(profile.groupingPercent) }
     }
 
     private fun OcrPreviewLine.passes(heightThreshold: Int, confidenceThreshold: Int, languageFilterPercent: Int): Boolean =
+        passesQuality(heightThreshold, confidenceThreshold) && passesLanguageFilter(languageFilterPercent)
+
+    private fun OcrPreviewLine.passesQuality(heightThreshold: Int, confidenceThreshold: Int): Boolean =
         textHeightDp >= heightThreshold &&
-            (confidence == null || !confidence.isFinite() || confidence * 100.0 >= confidenceThreshold) &&
-            (languageContextAccepted || languageEvidence?.let { it >= AppOcrLanguageSensitivity.minimumEvidence(languageFilterPercent) }
-                ?: languageAccepted)
+            (confidence == null || !confidence.isFinite() || confidence * 100.0 >= confidenceThreshold)
+
+    private fun OcrPreviewLine.passesLanguageFilter(languageFilterPercent: Int): Boolean =
+        languageContextAccepted || (languageEvidence?.let {
+            it >= AppOcrLanguageSensitivity.minimumEvidence(languageFilterPercent)
+        } ?: languageAccepted)
 
     private fun LabeledOcrGroup.formsSeparateGroups(groupingPercent: Int): Boolean {
         if (visualPart && lines.size == 1) return true

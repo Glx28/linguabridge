@@ -65,6 +65,7 @@ class AccessibilityCaptureService : AccessibilityService() {
     private var latestSensitiveInputMasks: List<CaptureRect> = emptyList()
     private var latestUnlabeledVisualRegions = 0
     private var latestOcrBlocks: List<TextBlock> = emptyList()
+    private val ocrTextReconciler = OcrTextReconciler()
     private var latestOcrLanguageEvidence: String? = null
     private val ocrDiagnosticAt = mutableMapOf<String, Long>()
     private var ocrPollingPackage: String? = null
@@ -74,6 +75,7 @@ class AccessibilityCaptureService : AccessibilityService() {
     private var contentEventsSinceLog = 0
     private var textEventsSinceLog = 0
     private var pendingTuningPackage: String? = null
+    private var tuningForcedOcrPackage: String? = null
     private val visualChangeDetector = VisualChangeDetector()
     private var ocrScreenshotRequestCount = 0
     private var lastOcrScreenshotRequestAt = Long.MIN_VALUE
@@ -184,6 +186,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         CaptureEventBus.subscribe(captureListener)
         activeService = this
+        ocrTextReconciler.reset()
         BridgeDashboardState.captureServiceConnected(true)
         Log.i(TAG, "accessibility probe connected; content is not logged")
     }
@@ -195,6 +198,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             visualChangeDetector.reset()
             ocrBackoff.reset()
+            ocrTextReconciler.reset()
         }
         if (isCaptureSuspended()) {
             ocrPollingPackage = null
@@ -457,17 +461,29 @@ class AccessibilityCaptureService : AccessibilityService() {
             forcePublish,
             languageEvidenceLanguage = latestOcrLanguageEvidence.takeIf { lastOcrSnapshotPackage == rootPackage },
         )
+        val tuningRequested = pendingTuningPackage == rootPackage
+        val normalOcrPolicyAllows = CapturePrivacyPolicy.shouldUseOcr(
+            confidentTargetTextPresent = targetTextAccessible,
+            unlabeledVisualRegionCount = latestUnlabeledVisualRegions,
+            unmaskableSensitiveContentVisible = latestSensitiveInputUnmaskable,
+        )
+        // App tuning needs to expose visually rendered text even when the same screen
+        // contains one accessible target-language label (for example a Rednote author).
+        // Keep this demand scoped to the tuning page and the selected source package.
         val shouldUseOcr = CapturePrivacyPolicy.shouldUseOcr(
             confidentTargetTextPresent = targetTextAccessible,
             unlabeledVisualRegionCount = latestUnlabeledVisualRegions,
             unmaskableSensitiveContentVisible = latestSensitiveInputUnmaskable,
+            tuningPreviewRequested = tuningRequested,
         )
         if (!shouldUseOcr) {
             logOcrDiagnostic("poll-stop-$rootPackage", "OCR polling stopped reason=accessible_target_text_available")
             ocrPollingPackage = null
             handler.removeCallbacks(ocrPollRunnable)
             lastOcrSnapshotPackage = null
+            if (tuningForcedOcrPackage == rootPackage) tuningForcedOcrPackage = null
         } else {
+            if (tuningRequested && !normalOcrPolicyAllows) tuningForcedOcrPackage = rootPackage
             if (ocrPollingPackage != rootPackage) {
                 ocrPollingPackage = rootPackage
                 ocrBackoff.reset()
@@ -875,7 +891,10 @@ class AccessibilityCaptureService : AccessibilityService() {
             .map(String::trim)
             .filter(String::isNotEmpty)
             .toSet()
-        return CapturePackagePolicy.isExcluded(packageName, packageNameForBridge(), configured)
+        val mode = AppCaptureListMode.fromPreference(
+            getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString(KEY_APP_LIST_MODE, null),
+        )
+        return CapturePackagePolicy.isExcluded(packageName, packageNameForBridge(), configured, mode)
     }
 
     private fun packageNameForBridge(): String = applicationContext.packageName
@@ -1493,7 +1512,12 @@ class AccessibilityCaptureService : AccessibilityService() {
                 )
                 return@post
             }
-            val recognizedBlocks = TextSnapshotBuilder.build(lines.orEmpty())
+            val reconciliation = ocrTextReconciler.reconcile(
+                eventPackage,
+                TextSnapshotBuilder.build(lines.orEmpty()),
+                SystemClock.elapsedRealtime(),
+            )
+            val recognizedBlocks = reconciliation.lines
             val ocrText = groupedText(recognizedBlocks, eventPackage)
             ocrBackoff.observe(ocrText)
             if (ocrPollingPackage == eventPackage) {
@@ -1526,7 +1550,8 @@ class AccessibilityCaptureService : AccessibilityService() {
                 .filterNotNull()
                 .toSet()
             val ocrBlocks = qualityBlocks.filter { block ->
-                OcrAutoDeliveryPolicy.matchesLanguage(
+                OcrTextReconciler.lineId(block) !in reconciliation.deferredLineIds &&
+                    OcrAutoDeliveryPolicy.matchesLanguage(
                     block,
                     language,
                     contextAccepted = block.semanticGroupId in contextAcceptedGroups,
@@ -1815,10 +1840,23 @@ class AccessibilityCaptureService : AccessibilityService() {
     }
 
     private fun isSupplementalOcr(packageName: String): Boolean =
-        latestNativePackage == packageName &&
+        pendingTuningPackage == packageName ||
+            latestNativePackage == packageName &&
             latestUnlabeledVisualRegions > 0 &&
             !latestSensitiveInputUnmaskable &&
             CaptureSourceFusion.hasConfidentTargetText(latestNativeBlocks, selectedLanguage())
+
+    private fun stopTuningForcedOcr(packageName: String) {
+        if (tuningForcedOcrPackage != packageName) return
+        tuningForcedOcrPackage = null
+        if (ocrPollingPackage == packageName) {
+            handler.removeCallbacks(ocrPollRunnable)
+            ocrPollingPackage = null
+            lastOcrSnapshotPackage = null
+            latestOcrBlocks = emptyList()
+            visualChangeDetector.reset()
+        }
+    }
 
     private fun ocrScanSpeedPercent(packageName: String? = ocrPollingPackage): Int = packageName?.let {
         AppOcrProfileStore.effective(this, it).scanSpeedPercent
@@ -1830,6 +1868,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         private const val SENSITIVE_MASK_MARGIN_DP = 4f
         private const val PREFERENCES = "capture_probe"
         private const val KEY_EXCLUDED_PACKAGES = "excluded_packages"
+        private const val KEY_APP_LIST_MODE = "capture_app_list_mode"
         private const val GROUPING_AGGRESSIVENESS_KEY = "grouping_aggressiveness"
         private const val OCR_SCAN_SPEED_KEY = "ocr_scan_speed"
         private const val DEFAULT_OCR_SCAN_SPEED = 50
@@ -1899,6 +1938,24 @@ class AccessibilityCaptureService : AccessibilityService() {
             activeService?.handler?.post { activeService?.onCaptureEnabledChanged(enabled) }
         }
 
+        fun setTuningPreviewPackage(packageName: String?) {
+            val service = activeService ?: return
+            service.handler.post {
+                if (service.serviceDestroyed) return@post
+                val previous = service.pendingTuningPackage
+                if (previous != null && previous != packageName) {
+                    service.stopTuningForcedOcr(previous)
+                }
+                service.pendingTuningPackage = packageName
+                if (packageName == null) {
+                    service.handler.removeCallbacks(service.tuningRefreshRunnable)
+                } else {
+                    service.handler.removeCallbacks(service.tuningRefreshRunnable)
+                    service.handler.postDelayed(service.tuningRefreshRunnable, PROFILE_REFRESH_DEBOUNCE_MS)
+                }
+            }
+        }
+
         fun refreshAppOcrProfile(packageName: String) {
             val service = activeService
             if (service == null) {
@@ -1910,6 +1967,24 @@ class AccessibilityCaptureService : AccessibilityService() {
                 service.pendingTuningPackage = packageName
                 service.handler.removeCallbacks(service.tuningRefreshRunnable)
                 service.handler.postDelayed(service.tuningRefreshRunnable, PROFILE_REFRESH_DEBOUNCE_MS)
+            }
+        }
+
+        fun refreshCaptureRules() {
+            val service = activeService ?: return
+            service.handler.post {
+                if (service.serviceDestroyed) return@post
+                val source = service.ocrPollingPackage
+                if (source != null && service.isExcluded(source)) {
+                    service.handler.removeCallbacks(service.ocrPollRunnable)
+                    service.ocrPollingPackage = null
+                    service.lastOcrSnapshotPackage = null
+                    service.latestOcrBlocks = emptyList()
+                    service.latestOcrLanguageEvidence = null
+                    service.clearLastVisiblePackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+                } else {
+                    service.refreshActiveWindow()
+                }
             }
         }
     }

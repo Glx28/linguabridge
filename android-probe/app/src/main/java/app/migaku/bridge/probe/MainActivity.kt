@@ -734,10 +734,34 @@ class MainActivity : Activity() {
         val excludedCount = label("", 12f, SECONDARY)
         val manageExclusions = actionButton("Manage", SURFACE_ALT) {
             val current = ExcludedAppSelection.parse(preferences.getString(KEY_EXCLUSIONS, null), packageName)
-            InstalledAppExclusionsDialog.show(this, current) { updated ->
-                preferences.edit().putString(KEY_EXCLUSIONS, ExcludedAppSelection.serialize(updated, packageName)).apply()
-                excludedCount.text = "${updated.size - ExcludedAppSelection.requiredPackages(packageName).size} apps excluded"
+            var currentSelections = current
+            var mode = AppCaptureListMode.fromPreference(preferences.getString(KEY_APP_LIST_MODE, null))
+            fun updateSummary(selected: Set<String>) {
+                val count = selected - ExcludedAppSelection.requiredPackages(packageName)
+                val appWord = if (count.size == 1) "app" else "apps"
+                excludedCount.text = if (mode == AppCaptureListMode.BLACKLIST) {
+                    "Blacklist · all apps except ${count.size} $appWord"
+                } else {
+                    "Whitelist · only ${count.size} selected $appWord"
+                }
             }
+            InstalledAppExclusionsDialog.show(
+                this,
+                current,
+                mode,
+                onChanged = { updated ->
+                    currentSelections = updated
+                    preferences.edit().putString(KEY_EXCLUSIONS, ExcludedAppSelection.serialize(updated, packageName)).apply()
+                    updateSummary(updated)
+                    AccessibilityCaptureService.refreshCaptureRules()
+                },
+                onModeChanged = { updatedMode ->
+                    mode = updatedMode
+                    preferences.edit().putString(KEY_APP_LIST_MODE, mode.preferenceValue).apply()
+                    updateSummary(currentSelections)
+                    AccessibilityCaptureService.refreshCaptureRules()
+                },
+            )
         }
         val exclusionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -746,7 +770,14 @@ class MainActivity : Activity() {
             addView(manageExclusions)
         }
         val initialExclusions = ExcludedAppSelection.parse(preferences.getString(KEY_EXCLUSIONS, null), packageName)
-        excludedCount.text = "${initialExclusions.size - ExcludedAppSelection.requiredPackages(packageName).size} apps excluded"
+        val listMode = AppCaptureListMode.fromPreference(preferences.getString(KEY_APP_LIST_MODE, null))
+        val selectedApps = initialExclusions - ExcludedAppSelection.requiredPackages(packageName)
+        val selectedAppWord = if (selectedApps.size == 1) "app" else "apps"
+        excludedCount.text = if (listMode == AppCaptureListMode.BLACKLIST) {
+            "Blacklist · all apps except ${selectedApps.size} $selectedAppWord"
+        } else {
+            "Whitelist · only ${selectedApps.size} selected $selectedAppWord"
+        }
         card.addView(exclusionsRow, params(top = 5))
 
         card.addView(label("Synthetic samples test the reader feed; they are not live captures.", 12f, SECONDARY), params(top = 12))
@@ -1097,6 +1128,7 @@ class MainActivity : Activity() {
     companion object {
         private const val PREFS = "capture_probe"
         private const val KEY_EXCLUSIONS = "excluded_packages"
+        private const val KEY_APP_LIST_MODE = "capture_app_list_mode"
         private const val KEY_SHOW_TEXT = "show_latest_text"
         private const val KEY_GROUPING_AGGRESSIVENESS = "grouping_aggressiveness"
         private const val KEY_OCR_SCAN_SPEED = "ocr_scan_speed"

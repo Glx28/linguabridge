@@ -59,10 +59,13 @@ internal object InstalledAppExclusionsDialog {
     fun show(
         activity: Activity,
         current: Set<String>,
+        currentMode: AppCaptureListMode,
         onChanged: (Set<String>) -> Unit,
+        onModeChanged: (AppCaptureListMode) -> Unit,
     ) {
         val bridgePackage = activity.packageName
         var selected = ExcludedAppSelection.normalize(current, bridgePackage)
+        var mode = currentMode
         val apps = listApps(activity, selected)
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -71,6 +74,29 @@ internal object InstalledAppExclusionsDialog {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(4), dp(20), dp(4))
         }
+        root.addView(TextView(activity).apply {
+            text = "Capture mode"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFECECF2.toInt())
+        })
+        val modePicker = RadioGroup(activity).apply {
+            orientation = RadioGroup.VERTICAL
+            id = android.view.View.generateViewId()
+        }
+        val blacklist = RadioButton(activity).apply {
+            text = "Blacklist · capture all except selected apps"
+            id = android.view.View.generateViewId()
+            isChecked = mode == AppCaptureListMode.BLACKLIST
+        }
+        val whitelist = RadioButton(activity).apply {
+            text = "Whitelist · capture only selected apps"
+            id = android.view.View.generateViewId()
+            isChecked = mode == AppCaptureListMode.WHITELIST
+        }
+        modePicker.addView(blacklist)
+        modePicker.addView(whitelist)
+        root.addView(modePicker)
         val search = EditText(activity).apply {
             hint = "Search installed apps"
             setSingleLine(true)
@@ -83,8 +109,8 @@ internal object InstalledAppExclusionsDialog {
             id = android.view.View.generateViewId()
         }
         val all = RadioButton(activity).apply { text = "All apps"; id = android.view.View.generateViewId(); isChecked = true }
-        val excluded = RadioButton(activity).apply { text = "Excluded"; id = android.view.View.generateViewId() }
-        filter.addView(all); filter.addView(excluded)
+        val inactive = RadioButton(activity).apply { text = "Not captured"; id = android.view.View.generateViewId() }
+        filter.addView(all); filter.addView(inactive)
         root.addView(filter)
 
         val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -95,7 +121,7 @@ internal object InstalledAppExclusionsDialog {
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(400)))
 
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Excluded apps")
+            .setTitle("App capture rules")
             .setView(root)
             .setPositiveButton("Done", null)
             .create()
@@ -103,10 +129,12 @@ internal object InstalledAppExclusionsDialog {
         fun renderRows() {
             rows.removeAllViews()
             val term = search.text.toString().trim()
-            val excludedOnly = filter.checkedRadioButtonId == excluded.id
+            val inactiveOnly = filter.checkedRadioButtonId == inactive.id
             val matches = apps.filter { app ->
-                val isExcluded = app.packageNames.any { it in selected }
-                (!excludedOnly || isExcluded) && (term.isEmpty() || app.label.contains(term, ignoreCase = true) ||
+                val isInactive = app.packageNames.all {
+                    CapturePackagePolicy.isExcluded(it, bridgePackage, selected, mode)
+                }
+                (!inactiveOnly || isInactive) && (term.isEmpty() || app.label.contains(term, ignoreCase = true) ||
                     app.packageNames.any { it.contains(term, ignoreCase = true) })
             }
 
@@ -122,16 +150,16 @@ internal object InstalledAppExclusionsDialog {
             val defaults = matches.filter(AppRow::isDefault)
             val installed = matches.filterNot(AppRow::isDefault)
             if (defaults.isNotEmpty()) {
-                addSection("DEFAULT EXCLUSIONS")
-                defaults.forEach { addAppRow(activity, rows, it, selected, bridgePackage, ::dp) { next ->
+                addSection("ALWAYS BLOCKED")
+                defaults.forEach { addAppRow(activity, rows, it, selected, bridgePackage, mode, ::dp) { next ->
                     selected = next
                     onChanged(next)
                     renderRows()
                 } }
             }
             if (installed.isNotEmpty()) {
-                addSection(if (excludedOnly) "EXCLUDED APPS" else "INSTALLED APPS")
-                installed.forEach { addAppRow(activity, rows, it, selected, bridgePackage, ::dp) { next ->
+                addSection(if (inactiveOnly) "NOT CAPTURED" else "INSTALLED APPS")
+                installed.forEach { addAppRow(activity, rows, it, selected, bridgePackage, mode, ::dp) { next ->
                     selected = next
                     onChanged(next)
                     renderRows()
@@ -139,7 +167,7 @@ internal object InstalledAppExclusionsDialog {
             }
             if (matches.isEmpty()) {
                 rows.addView(TextView(activity).apply {
-                    text = if (excludedOnly) "No excluded apps match." else "No apps match."
+                    text = if (inactiveOnly) "No apps match." else "No apps match."
                     setPadding(0, dp(12), 0, dp(12))
                 })
             }
@@ -147,6 +175,11 @@ internal object InstalledAppExclusionsDialog {
 
         search.addTextChangedListener(SimpleTextWatcher(::renderRows))
         filter.setOnCheckedChangeListener { _, _ -> renderRows() }
+        modePicker.setOnCheckedChangeListener { _, checkedId ->
+            mode = if (checkedId == whitelist.id) AppCaptureListMode.WHITELIST else AppCaptureListMode.BLACKLIST
+            onModeChanged(mode)
+            renderRows()
+        }
         renderRows()
         dialog.show()
     }
@@ -196,6 +229,7 @@ internal object InstalledAppExclusionsDialog {
         app: AppRow,
         selected: Set<String>,
         bridgePackage: String,
+        mode: AppCaptureListMode,
         dp: (Int) -> Int,
         onChange: (Set<String>) -> Unit,
     ) {
@@ -221,8 +255,11 @@ internal object InstalledAppExclusionsDialog {
         })
         details.addView(TextView(activity).apply {
             text = when {
-                app.isDefault && app.label == "LinguaBridge" -> "Prevents self-capture · always excluded"
-                app.isDefault -> "Prevents feedback loops · always excluded"
+                app.isDefault && app.label == "LinguaBridge" -> "Prevents self-capture · always blocked"
+                app.isDefault -> "Prevents feedback loops · always blocked"
+                mode == AppCaptureListMode.WHITELIST && app.packageNames.any { it in selected } -> "Allowed for capture"
+                mode == AppCaptureListMode.WHITELIST -> "Not selected · capture blocked"
+                app.packageNames.any { it in selected } -> "Excluded from capture"
                 app.isInstalled -> app.packageNames.singleOrNull().orEmpty()
                 else -> "Not installed · retained from saved exclusions"
             }
@@ -231,17 +268,28 @@ internal object InstalledAppExclusionsDialog {
         })
         row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val isExcluded = app.packageNames.any { it in selected }
         val required = app.isDefault || !ExcludedAppSelection.canChange(app.packageNames, bridgePackage)
-        val toggle = Switch(activity).apply {
-            isChecked = isExcluded
-            isEnabled = !required
-            contentDescription = if (required) "${app.label} is excluded by default" else "Exclude ${app.label}"
-            setOnCheckedChangeListener { _, checked ->
-                onChange(ExcludedAppSelection.toggle(selected, app.packageNames, checked, bridgePackage))
+        if (required) {
+            row.addView(TextView(activity).apply {
+                text = "Blocked"
+                textSize = 11f
+                setTextColor(0xFFA2A4B1.toInt())
+                contentDescription = "${app.label} is always blocked"
+            })
+        } else {
+            val toggle = Switch(activity).apply {
+                isChecked = app.packageNames.any { it in selected }
+                contentDescription = if (mode == AppCaptureListMode.WHITELIST) {
+                    "Allow ${app.label} for capture"
+                } else {
+                    "Exclude ${app.label} from capture"
+                }
+                setOnCheckedChangeListener { _, checked ->
+                    onChange(ExcludedAppSelection.toggle(selected, app.packageNames, checked, bridgePackage))
+                }
             }
+            row.addView(toggle)
         }
-        row.addView(toggle)
         parent.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 }

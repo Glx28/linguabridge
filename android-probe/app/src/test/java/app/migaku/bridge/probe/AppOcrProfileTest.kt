@@ -213,16 +213,20 @@ class AppOcrProfileTest {
             .map { it.lines.single().text }
         assertEquals(listOf("视频", "Following 10/2", "示例标题", "城市", "来自测试作者A", "10赞"), parts)
 
-        val seeLess = AppOcrCalibrationPolicy.calibrate(
-            listOf(LabeledOcrGroup("tag", OcrGroupLabel.SEE_LESS, listOf(
-                OcrPreviewLine("视频", "post", 20, .9, true, "Included"),
-            ))),
+        val keptCaption = OcrPreviewLine("这是正文标题", "post", 24, .9, true, "Included")
+        val seeLess = OcrPreviewLine("视频", "post", 10, .9, true, "Included")
+        val calibration = AppOcrCalibrationPolicy.calibrate(
+            listOf(
+                LabeledOcrGroup("keep", OcrGroupLabel.KEEP, listOf(keptCaption)),
+                LabeledOcrGroup("username", OcrGroupLabel.SEE_LESS, listOf(seeLess)),
+            ),
             AppOcrProfile(30, 0, splitResult.groupingPercent, 50),
         )!!
-        assertTrue(seeLess.satisfied)
-        assertTrue(seeLess.suppressedTextRulesAdded.isNotEmpty())
-        assertTrue(OcrTextSegmentationPolicy.isSuppressed("视频", seeLess.suppressedTextRulesAdded))
-        assertFalse(OcrTextSegmentationPolicy.isSuppressed("这是视频标题", seeLess.suppressedTextRulesAdded))
+        assertTrue(calibration.satisfied)
+        assertTrue(calibration.minimumTextHeightDp > seeLess.textHeightDp)
+        assertTrue(calibration.minimumTextHeightDp <= keptCaption.textHeightDp)
+        assertTrue(keptCaption.textHeightDp >= calibration.minimumTextHeightDp)
+        assertFalse(seeLess.textHeightDp >= calibration.minimumTextHeightDp)
     }
 
     @Test
@@ -247,6 +251,24 @@ class AppOcrProfileTest {
     }
 
     @Test
+    fun legacyCalibrationTextFiltersAreRemovedWithoutResettingSliderOverrides() {
+        val oldProfile = AppOcrOverrides(
+            confidencePercent = 5,
+            minimumTextHeightDp = 12,
+            groupingPercent = 90,
+            languageFilterPercent = 79,
+            suppressedTextRules = setOf("exact-sha256:old-calibration-rule"),
+        )
+        val cleaned = AppOcrProfileCodec.withoutSuppressedTextRules(oldProfile)
+
+        assertEquals(5, cleaned.confidencePercent)
+        assertEquals(12, cleaned.minimumTextHeightDp)
+        assertEquals(90, cleaned.groupingPercent)
+        assertEquals(79, cleaned.languageFilterPercent)
+        assertEquals(null, cleaned.suppressedTextRules)
+    }
+
+    @Test
     fun textHeightGateUsesDensityAndZeroDisablesIt() {
         val block = TextBlock("small", 0, 0, 30, 24)
         assertTrue(OcrAutoDeliveryPolicy.passesMinimumTextHeight(block, 12, 2f))
@@ -255,7 +277,7 @@ class AppOcrProfileTest {
     }
 
     @Test
-    fun checklistCalibrationFindsThresholdsThatKeepGoodAndHideNoiseGroups() {
+    fun checklistCalibrationUsesSlidersToHideSmallerTextWithoutCreatingTextRules() {
         val keep = OcrPreviewLine("这是正文", "k", 20, .82, true, "Included")
         val noise = OcrPreviewLine("用户名", "n", 10, .31, true, "Included")
         val result = AppOcrCalibrationPolicy.calibrate(
@@ -270,8 +292,10 @@ class AppOcrProfileTest {
         assertTrue(keep.languageAccepted)
         assertTrue(keep.textHeightDp >= result.minimumTextHeightDp)
         assertTrue(keep.confidence!! * 100 >= result.confidencePercent)
-        assertTrue(OcrTextSegmentationPolicy.isSuppressed(noise.text, result.suppressedTextRulesAdded))
-        assertFalse(OcrTextSegmentationPolicy.isSuppressed(keep.text, result.suppressedTextRulesAdded))
+        assertFalse(
+            noise.textHeightDp >= result.minimumTextHeightDp &&
+                (noise.confidence == null || noise.confidence!! * 100 >= result.confidencePercent),
+        )
         assertTrue(AppOcrCalibrationPolicy.isSatisfied(
             listOf(
                 LabeledOcrGroup("k", OcrGroupLabel.KEEP, listOf(keep)),
@@ -282,9 +306,57 @@ class AppOcrProfileTest {
                 result.minimumTextHeightDp,
                 50,
                 50,
-                suppressedTextRules = result.suppressedTextRulesAdded,
             ),
         ))
+    }
+
+    @Test
+    fun autoCalibrationCannotHideOneGroupByAddingItsTextToAnAppFilter() {
+        val keep = OcrPreviewLine("小红书正文", "keep", 18, .9, true, "Included")
+        val username = OcrPreviewLine("视频", "username", 18, .9, true, "Included")
+        val result = AppOcrCalibrationPolicy.calibrate(
+            listOf(
+                LabeledOcrGroup("keep", OcrGroupLabel.KEEP, listOf(keep)),
+                LabeledOcrGroup("username", OcrGroupLabel.SEE_LESS, listOf(username)),
+            ),
+            AppOcrProfile(30, 0, 50, 50),
+        )!!
+
+        assertFalse("Identical OCR evidence cannot be separated by sliders", result.satisfied)
+        assertEquals(0, result.seeLessGroupsFiltered)
+        assertEquals(1, result.seeLessGroupsUnmatched)
+        assertEquals(0, result.minimumTextHeightDp)
+        assertEquals(30, result.confidencePercent)
+        assertEquals(50, result.languageFilterPercent)
+        assertTrue(AppOcrCalibrationPolicy.isSatisfied(
+            listOf(
+                LabeledOcrGroup("keep", OcrGroupLabel.KEEP, listOf(keep)),
+                LabeledOcrGroup("username", OcrGroupLabel.SEE_LESS, listOf(username)),
+            ),
+            AppOcrProfile(result.confidencePercent, result.minimumTextHeightDp, 50, 50),
+        ).not())
+    }
+
+    @Test
+    fun calibrationUsesBestPartialSliderFitInsteadOfReturningUnchangedProfile() {
+        val keep = OcrPreviewLine("正文内容", "keep", 24, .9, true, "Included")
+        val smallUsername = OcrPreviewLine("作者名", "small", 10, .9, true, "Included")
+        val sameSizeNoise = OcrPreviewLine("视频", "same-size", 24, .9, true, "Included")
+        val groups = listOf(
+            LabeledOcrGroup("keep", OcrGroupLabel.KEEP, listOf(keep)),
+            LabeledOcrGroup("small", OcrGroupLabel.SEE_LESS, listOf(smallUsername)),
+            LabeledOcrGroup("same-size", OcrGroupLabel.SEE_LESS, listOf(sameSizeNoise)),
+        )
+
+        val result = AppOcrCalibrationPolicy.calibrate(groups, AppOcrProfile(5, 0, 50, 50))!!
+
+        assertTrue("Calibration should move a useful slider", result.changed)
+        assertEquals(1, result.keptGroupsPassing)
+        assertEquals(1, result.seeLessGroupsFiltered)
+        assertEquals(1, result.seeLessGroupsUnmatched)
+        assertTrue(result.minimumTextHeightDp in 11..24)
+        assertFalse("Identical-size text cannot all be separated by size alone", result.satisfied)
+        assertTrue(result.explanation.contains("best slider fit"))
     }
 
     @Test

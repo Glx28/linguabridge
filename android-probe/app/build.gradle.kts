@@ -10,8 +10,8 @@ android {
         applicationId = "app.migaku.bridge.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.1.12-preview"
+        versionCode = 17
+        versionName = "0.1.16-preview"
     }
 
     testOptions {

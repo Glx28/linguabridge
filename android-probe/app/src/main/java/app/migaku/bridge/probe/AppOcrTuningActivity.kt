@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import app.migaku.bridge.core.LearningLanguage
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 /** Full-screen, package-scoped OCR workbench. Preview strings remain in memory only. */
 class AppOcrTuningActivity : Activity() {
@@ -27,6 +28,7 @@ class AppOcrTuningActivity : Activity() {
     private lateinit var appIcon: ImageView
     private lateinit var liveStatus: TextView
     private lateinit var liveIndicator: TextView
+    private lateinit var clearPreviewButton: Button
     private lateinit var appHint: TextView
     private lateinit var previewGroups: LinearLayout
     private lateinit var previewEmpty: TextView
@@ -38,6 +40,7 @@ class AppOcrTuningActivity : Activity() {
     private lateinit var splitModeButton: Button
     private lateinit var sliders: LinearLayout
     private lateinit var excludedPackages: Set<String>
+    private var appListMode = AppCaptureListMode.BLACKLIST
     private var selectedApp: InstalledAppOption? = null
     private var currentPreview: OcrPreviewSnapshot? = null
     private val groupLabels = mutableMapOf<String, OcrGroupLabel>()
@@ -47,6 +50,8 @@ class AppOcrTuningActivity : Activity() {
     private var showFilteredLanguage = false
     private var calibrationPending = false
     private var calibrationRounds = 0
+    private var calibrationInProgress = false
+    private val calibrationExecutor = Executors.newSingleThreadExecutor()
 
     private val previewListener = OcrTuningPreview.Listener { snapshot ->
         runOnUiThread {
@@ -67,6 +72,7 @@ class AppOcrTuningActivity : Activity() {
 
         val preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
         excludedPackages = ExcludedAppSelection.parse(preferences.getString(KEY_EXCLUSIONS, null), packageName)
+        appListMode = AppCaptureListMode.fromPreference(preferences.getString(KEY_APP_LIST_MODE, null))
         val savedPackage = savedInstanceState?.getString(STATE_PACKAGE)
             ?: preferences.getString(KEY_SELECTED_APP, null)
         selectedApp = InstalledAppExclusionsDialog.listInstalledApps(this)
@@ -107,16 +113,21 @@ class AppOcrTuningActivity : Activity() {
             getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_EXCLUSIONS, null),
             packageName,
         )
+        appListMode = AppCaptureListMode.fromPreference(
+            getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_APP_LIST_MODE, null),
+        )
         OcrTuningPreview.subscribe(previewListener)
         selectedApp?.let { app ->
             currentPreview = OcrTuningPreview.snapshot(app.packageName)
             currentPreview?.let(::renderPreview)
+            AccessibilityCaptureService.setTuningPreviewPackage(app.packageName)
             AccessibilityCaptureService.refreshAppOcrProfile(app.packageName)
         }
         renderSelectedApp()
     }
 
     override fun onPause() {
+        AccessibilityCaptureService.setTuningPreviewPackage(null)
         OcrTuningPreview.unsubscribe(previewListener)
         super.onPause()
     }
@@ -169,6 +180,17 @@ class AppOcrTuningActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             addView(label("Live OCR", 15f, TEXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            clearPreviewButton = actionButton("Clear", SURFACE_ALT) {
+                val packageName = selectedApp?.packageName ?: return@actionButton
+                groupLabels.clear()
+                groupLabelTexts.clear()
+                pendingCalibrationGroups = emptyList()
+                calibrationPending = false
+                OcrTuningPreview.clear(packageName)
+            }
+            addView(clearPreviewButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            })
             liveIndicator = label("●", 14f, SECONDARY, true).apply { contentDescription = "Live OCR preview inactive" }
             addView(liveIndicator)
         }
@@ -248,10 +270,11 @@ class AppOcrTuningActivity : Activity() {
     }
 
     private fun chooseApp() {
-        InstalledAppOcrPicker.show(this, selectedApp?.packageName, excludedPackages) { app ->
+        InstalledAppOcrPicker.show(this, selectedApp?.packageName, excludedPackages, appListMode) { app ->
             selectedApp = app
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SELECTED_APP, app.packageName).apply()
             currentPreview = OcrTuningPreview.snapshot(app.packageName)
+            AccessibilityCaptureService.setTuningPreviewPackage(app.packageName)
             renderSelectedApp()
             currentPreview?.let(::renderPreview)
             AccessibilityCaptureService.refreshAppOcrProfile(app.packageName)
@@ -260,13 +283,17 @@ class AppOcrTuningActivity : Activity() {
 
     private fun renderSelectedApp() {
         val app = selectedApp
+        val appBlocked = app?.let {
+            CapturePackagePolicy.isExcluded(it.packageName, packageName, excludedPackages, appListMode)
+        } == true
         appTitle.text = app?.label ?: "Choose an app"
         appIcon.setImageDrawable(app?.icon ?: getDrawable(android.R.drawable.sym_def_app_icon))
         appHint.text = when {
             app == null -> "Pick any installed app to tune"
-            app.packageName in excludedPackages -> "Excluded from capture · change this in Excluded apps"
+            appBlocked -> "Not active for capture · change this in App capture rules"
             else -> "Only OCR for ${app.label} uses these settings"
         }
+        clearPreviewButton.isEnabled = app != null && !appBlocked
         renderSettings()
         if (app != null && currentPreview?.packageName != app.packageName) {
             currentPreview = OcrTuningPreview.snapshot(app.packageName)
@@ -280,8 +307,8 @@ class AppOcrTuningActivity : Activity() {
             filteredGroups.visibility = View.GONE
             setCalibrationButtonEnabled(false)
             previewEmpty.visibility = View.VISIBLE
-        } else if (app.packageName in excludedPackages) {
-            liveStatus.text = "This app is excluded, so live capture is paused."
+        } else if (appBlocked) {
+            liveStatus.text = "This app is not enabled for capture."
             setLiveIndicator(false, true)
             previewEmpty.text = "Enable capture for this app in Excluded apps."
             previewEmpty.visibility = View.VISIBLE
@@ -541,6 +568,7 @@ class AppOcrTuningActivity : Activity() {
     }
 
     private fun autoCalibrate() {
+        if (calibrationInProgress) return
         val app = selectedApp ?: return
         val snapshot = currentPreview
         if (snapshot == null || snapshot.lines.isEmpty()) {
@@ -553,13 +581,39 @@ class AppOcrTuningActivity : Activity() {
             return
         }
         val profile = AppOcrProfileStore.effective(this, app.packageName)
-        val result = AppOcrCalibrationPolicy.calibrate(groups, profile)
-        if (result == null) return
+        val packageName = app.packageName
+        calibrationInProgress = true
+        setCalibrationButtonEnabled(false)
+        liveStatus.text = "Calibrating these examples…"
+        calibrationExecutor.execute {
+            val result = AppOcrCalibrationPolicy.calibrate(groups, profile)
+            runOnUiThread {
+                calibrationInProgress = false
+                if (isFinishing || selectedApp?.packageName != packageName ||
+                    AppOcrProfileStore.effective(this, packageName) != profile
+                ) {
+                    currentPreview?.let(::renderPreview)
+                    return@runOnUiThread
+                }
+                finishCalibration(app, groups, profile, result)
+            }
+        }
+    }
+
+    private fun finishCalibration(
+        app: InstalledAppOption,
+        groups: List<LabeledOcrGroup>,
+        profile: AppOcrProfile,
+        result: OcrCalibrationResult?,
+    ) {
+        if (result == null) {
+            currentPreview?.let(::renderPreview)
+            return
+        }
         clearLastLoggedText()
         // The verification pass owns its immutable copy; clear the user's visible
         // checklist immediately so old yellow/red/green marks cannot look active.
         clearChecklistMarks()
-        AppOcrProfileStore.addSuppressedTextRules(this, app.packageName, result.suppressedTextRulesAdded)
         if (result.changed) {
             calibrationPending = true
             calibrationRounds = 0
@@ -572,10 +626,14 @@ class AppOcrTuningActivity : Activity() {
             liveStatus.text = "Calibrated · checking the next live OCR pass…"
             AccessibilityCaptureService.refreshAppOcrProfile(app.packageName)
         } else {
-            liveStatus.text = if (result.satisfied) "Checklist satisfied · current settings are already a match."
-            else "No settings changed · this sample does not expose a tunable boundary."
+            liveStatus.text = result.explanation
         }
-        showCalibrationSummary(profile, result)
+        showCalibrationSummary(profile, result, groups)
+    }
+
+    override fun onDestroy() {
+        calibrationExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun clearChecklistMarks() {
@@ -595,7 +653,11 @@ class AppOcrTuningActivity : Activity() {
         BridgeDashboardState.clearActivity()
     }
 
-    private fun showCalibrationSummary(before: AppOcrProfile, result: OcrCalibrationResult) {
+    private fun showCalibrationSummary(
+        before: AppOcrProfile,
+        result: OcrCalibrationResult,
+        groups: List<LabeledOcrGroup>,
+    ) {
         val changes = buildList {
             if (before.minimumTextHeightDp != result.minimumTextHeightDp) {
                 add("Minimum text height: ${before.minimumTextHeightDp} → ${result.minimumTextHeightDp} dp")
@@ -609,19 +671,16 @@ class AppOcrTuningActivity : Activity() {
             if (before.groupingPercent != result.groupingPercent) {
                 add("Grouping: ${before.groupingPercent}% → ${result.groupingPercent}%")
             }
-            if (result.suppressedTextRulesAdded.isNotEmpty()) {
-                add("Added ${result.suppressedTextRulesAdded.size} app-specific text filter(s)")
-            }
         }
         val details = buildList {
-            if (changes.isEmpty()) add("No settings changed for this sample.")
-            else addAll(changes)
-            if (result.keepGroupsUnmatched > 0) add("Keep: ${result.keepGroupsUnmatched} marked group(s) still do not pass.")
-            if (result.seeLessGroupsUnmatched > 0) add("See less: ${result.seeLessGroupsUnmatched} marked group(s) still pass.")
-            if (result.splitGroupsUnmatched > 0) {
-                add("Split: ${result.splitGroupsUnmatched} marked group(s) still have no separable text or visual boundary in this preview.")
-            }
-            if (result.satisfied && changes.isEmpty()) add("The current settings already match your checklist.")
+            add(result.explanation)
+            addAll(changes)
+            val keepTotal = groups.count { it.label == OcrGroupLabel.KEEP }
+            val seeLessTotal = groups.count { it.label == OcrGroupLabel.SEE_LESS }
+            val splitTotal = groups.count { it.label == OcrGroupLabel.SPLIT }
+            if (keepTotal > 0) add("Keep still visible: ${result.keptGroupsPassing}/$keepTotal")
+            if (seeLessTotal > 0) add("See less removed: ${result.seeLessGroupsFiltered}/$seeLessTotal")
+            if (splitTotal > 0) add("Split groups separated: ${result.splitGroupsSeparated}/$splitTotal")
             if (result.changed) add("Checking the next live OCR pass.")
         }.joinToString("\n")
         AlertDialog.Builder(this)
@@ -731,6 +790,7 @@ class AppOcrTuningActivity : Activity() {
     companion object {
         const val PREFS = "capture_probe"
         const val KEY_EXCLUSIONS = "excluded_packages"
+        private const val KEY_APP_LIST_MODE = "capture_app_list_mode"
         const val KEY_SELECTED_APP = "selected_ocr_tuning_package"
         const val STATE_PACKAGE = "selected_ocr_tuning_package_state"
         private const val BG = 0xFF101116.toInt()
