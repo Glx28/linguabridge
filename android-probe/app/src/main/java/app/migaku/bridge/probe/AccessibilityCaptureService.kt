@@ -143,7 +143,15 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         val root = sourceRootFor(packageName)
         if (root == null) {
-            OcrTuningPreview.updateStatus(packageName, "Keep this app visible beside LinguaBridge for live tuning")
+            OcrTuningPreview.publish(
+                OcrPreviewSnapshot(
+                    packageName,
+                    System.currentTimeMillis(),
+                    "Accessibility",
+                    "Keep the source visible beside LinguaBridge",
+                    emptyList(),
+                ),
+            )
             return@Runnable
         }
         @Suppress("DEPRECATION")
@@ -346,7 +354,8 @@ class AccessibilityCaptureService : AccessibilityService() {
         }
         val root = sourceRootFor(eventPackage)
         if (root == null) {
-            if (ocrPollingPackage == eventPackage && !isExcluded(eventPackage)) {
+            val sourceStillVisible = !isExcluded(eventPackage) && sourceWindowIsVisible(eventPackage)
+            if (ocrPollingPackage == eventPackage && sourceStillVisible) {
                 // Preserve useful OCR state across a transiently unavailable
                 // accessibility root. The already-scheduled poll retries discovery.
                 logOcrDiagnostic("source-root-wait", "OCR capture waiting reason=source_root_temporarily_unavailable")
@@ -357,6 +366,19 @@ class AccessibilityCaptureService : AccessibilityService() {
             latestOcrBlocks = emptyList()
             latestOcrLanguageEvidence = null
             handler.removeCallbacks(ocrPollRunnable)
+            if (!sourceStillVisible) {
+                latestNativePackage = eventPackage
+                latestNativeBlocks = emptyList()
+                OcrTuningPreview.publish(
+                    OcrPreviewSnapshot(
+                        eventPackage,
+                        System.currentTimeMillis(),
+                        "Accessibility",
+                        "Source app is not visible",
+                        emptyList(),
+                    ),
+                )
+            }
             clearLastVisiblePackage(eventType)
             publishSnapshot(eventPackage, eventType, emptyList())
             return
@@ -386,6 +408,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             sensitiveInputMasks,
             unlabeledVisualRegions,
             visualNodeStats,
+            CaptureWindowResolver.resolve(rootPackage, captureWindowInfos()),
         )
         val rawBlocks = TextSnapshotBuilder.build(candidates)
         latestNativePackage = rootPackage
@@ -400,9 +423,10 @@ class AccessibilityCaptureService : AccessibilityService() {
         } else {
             OcrTuningPreview.publish(previewSnapshot(rootPackage, rawBlocks, "Accessibility", "Live source updated", profile, selectedLanguage()))
         }
-        val blocks = rawBlocks.filter {
+        val sizePassed = rawBlocks.filter {
             OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, resources.displayMetrics.density)
         }
+        val blocks = prepareAppOcrBlocks(sizePassed, profile)
         latestNativeBlocks = blocks
         latestUnlabeledVisualRegions = unlabeledVisualRegions.size
         if (visualNodeStats[0] > 0) {
@@ -474,6 +498,20 @@ class AccessibilityCaptureService : AccessibilityService() {
         val aggressiveness = packageName?.let { AppOcrProfileStore.effective(this, it).groupingPercent }
             ?: getSharedPreferences(PREFERENCES, MODE_PRIVATE).getInt(GROUPING_AGGRESSIVENESS_KEY, 50)
         return TextSnapshotBuilder.groupedText(blocks, aggressiveness.coerceIn(0, 100) / 100f)
+    }
+
+    /** Apply app-learned metadata filters and optional sub-line grouping before classification. */
+    private fun prepareAppOcrBlocks(blocks: List<TextBlock>, profile: AppOcrProfile): List<TextBlock> {
+        val splitFurther = profile.groupingPercent >= TextSnapshotBuilder.FORCE_LINE_SPLIT_PERCENT ||
+            profile.suppressedTextRules.isNotEmpty()
+        return blocks.flatMap { block ->
+            val parts = if (splitFurther) OcrTextSegmentationPolicy.split(block.text) else listOf(block.text)
+            parts.ifEmpty { listOf(block.text) }.mapNotNull { part ->
+                val filtered = OcrTextSegmentationPolicy.removeSuppressed(part, profile.suppressedTextRules)
+                    .takeIf(String::isNotBlank) ?: return@mapNotNull null
+                block.copy(text = filtered)
+            }
+        }
     }
 
     private fun previewSnapshot(
@@ -708,12 +746,19 @@ class AccessibilityCaptureService : AccessibilityService() {
         sensitiveInputMasks: MutableList<CaptureRect>,
         unlabeledVisualRegions: MutableSet<String>,
         visualNodeStats: IntArray,
+        visibleRegion: CaptureWindowRegion? = null,
     ) {
-        data class Visit(val node: AccessibilityNodeInfo, val groupId: String?, val path: String)
+        data class Visit(
+            val node: AccessibilityNodeInfo,
+            val groupId: String?,
+            val path: String,
+            val scrollClip: CaptureRect?,
+        )
         val rootBounds = Rect()
         root.getBoundsInScreen(rootBounds)
         val stack = ArrayDeque<Visit>()
-        stack.add(Visit(root, null, "root:${root.className}"))
+        val rootClip = CaptureRect(rootBounds.left, rootBounds.top, rootBounds.right, rootBounds.bottom)
+        stack.add(Visit(root, null, "root:${root.className}", rootClip))
         while (stack.isNotEmpty()) {
             val visit = stack.removeLast()
             val node = visit.node
@@ -723,15 +768,21 @@ class AccessibilityCaptureService : AccessibilityService() {
                 if (isVisualContainer) visualNodeStats[0]++
                 if (!node.isVisibleToUser) continue
                 if (isVisualContainer) visualNodeStats[1]++
+                val nodeBounds = Rect()
+                node.getBoundsInScreen(nodeBounds)
+                val candidateBounds = CaptureRect(nodeBounds.left, nodeBounds.top, nodeBounds.right, nodeBounds.bottom)
+                val fullyVisible = CaptureWindowResolver.isWithinClip(candidateBounds, visit.scrollClip) &&
+                    CaptureWindowResolver.isFullyVisible(candidateBounds, visibleRegion)
+                val childScrollClip = if (node.isScrollable) intersectCaptureRects(visit.scrollClip, candidateBounds) else visit.scrollClip
                 val editable = node.isEditable
                 val password = node.isPassword
                 if (editable || password) {
-                    sensitiveInputVisible[0] = true
+                    if (fullyVisible) sensitiveInputVisible[0] = true
                     val sensitiveBounds = Rect()
                     node.getBoundsInScreen(sensitiveBounds)
-                    if (sensitiveBounds.isEmpty || !sensitiveBounds.intersect(rootBounds)) {
+                    if (fullyVisible && (sensitiveBounds.isEmpty || !sensitiveBounds.intersect(rootBounds))) {
                         sensitiveInputUnmaskable[0] = true
-                    } else {
+                    } else if (fullyVisible) {
                         val maskMarginPx = (SENSITIVE_MASK_MARGIN_DP * resources.displayMetrics.density)
                             .toInt()
                             .coerceAtLeast(1)
@@ -782,7 +833,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                         bounds.top,
                         bounds.right,
                         bounds.bottom,
-                        visible = node.isVisibleToUser,
+                        visible = fullyVisible,
                         editable = editable,
                         password = password,
                         semanticGroupId = groupId,
@@ -790,7 +841,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                 }
                 for (index in node.childCount - 1 downTo 0) {
                     node.getChild(index)?.let { child ->
-                    stack.add(Visit(child, groupId, "${visit.path}/${node.className}[$index]"))
+                    stack.add(Visit(child, groupId, "${visit.path}/${node.className}[$index]", childScrollClip))
                     }
                 }
             } catch (exception: RuntimeException) {
@@ -803,6 +854,17 @@ class AccessibilityCaptureService : AccessibilityService() {
                 node.recycle()
             }
         }
+    }
+
+    private fun intersectCaptureRects(first: CaptureRect?, second: CaptureRect): CaptureRect? {
+        if (first == null) return second.takeIf(CaptureRect::isValid)
+        val intersection = CaptureRect(
+            maxOf(first.left, second.left),
+            maxOf(first.top, second.top),
+            minOf(first.right, second.right),
+            minOf(first.bottom, second.bottom),
+        )
+        return intersection.takeIf(CaptureRect::isValid)
     }
 
     private fun isExcluded(packageName: String): Boolean {
@@ -1404,6 +1466,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                     currentSensitiveMasks,
                     currentVisualRegions,
                     IntArray(4),
+                    CaptureWindowResolver.resolve(eventPackage, captureWindowInfos()),
                 )
                 latestNativePackage = eventPackage
                 latestNativeBlocks = TextSnapshotBuilder.build(currentCandidates)
@@ -1448,7 +1511,8 @@ class AccessibilityCaptureService : AccessibilityService() {
             val sizeBlocks = recognizedBlocks.filter {
                 OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, density)
             }
-            val qualityBlocks = sizeBlocks.filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
+            val preparedBlocks = prepareAppOcrBlocks(sizeBlocks, profile)
+            val qualityBlocks = preparedBlocks.filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
             val decisions = qualityBlocks.flatMap { TargetLanguageFilter(language).processText(it.text) }
             val contextAcceptedGroups = qualityBlocks.asSequence()
                 .filter { it.semanticGroupId != null }
@@ -1564,7 +1628,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         val filter = TargetLanguageFilter(language)
         val profile = AppOcrProfileStore.effective(this, packageName)
         val confidenceThreshold = profile.confidencePercent
-        val groups = TextSnapshotBuilder.build(lines)
+        val groups = prepareAppOcrBlocks(TextSnapshotBuilder.build(lines), profile)
             .filter { OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, resources.displayMetrics.density) }
             .filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
             .filter {

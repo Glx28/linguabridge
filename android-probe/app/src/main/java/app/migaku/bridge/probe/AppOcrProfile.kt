@@ -9,6 +9,7 @@ data class AppOcrProfile(
     val groupingPercent: Int,
     val scanSpeedPercent: Int,
     val languageFilterPercent: Int = 50,
+    val suppressedTextRules: Set<String> = emptySet(),
 )
 
 data class AppOcrOverrides(
@@ -17,6 +18,7 @@ data class AppOcrOverrides(
     val groupingPercent: Int? = null,
     val scanSpeedPercent: Int? = null,
     val languageFilterPercent: Int? = null,
+    val suppressedTextRules: Set<String>? = null,
 ) {
     fun resolve(global: AppOcrProfile): AppOcrProfile = AppOcrProfile(
         confidencePercent = (confidencePercent ?: global.confidencePercent).coerceIn(0, 100),
@@ -24,6 +26,7 @@ data class AppOcrOverrides(
         groupingPercent = (groupingPercent ?: global.groupingPercent).coerceIn(0, 100),
         scanSpeedPercent = (scanSpeedPercent ?: global.scanSpeedPercent).coerceIn(0, 100),
         languageFilterPercent = (languageFilterPercent ?: global.languageFilterPercent).coerceIn(0, 100),
+        suppressedTextRules = suppressedTextRules ?: global.suppressedTextRules,
     )
 }
 
@@ -46,6 +49,13 @@ object AppOcrProfileCodec {
                             groupingPercent = value.optNullableInt("grouping"),
                             scanSpeedPercent = value.optNullableInt("scan_speed"),
                             languageFilterPercent = value.optNullableInt("language_filter"),
+                            suppressedTextRules = value.optJSONArray("suppressed_text_rules")?.let { array ->
+                                buildSet {
+                                    for (index in 0 until array.length()) {
+                                        array.optString(index).takeIf(String::isNotBlank)?.let(::add)
+                                    }
+                                }
+                            },
                         ),
                     )
                 }
@@ -61,6 +71,9 @@ object AppOcrProfileCodec {
                 profile.groupingPercent?.let { put("grouping", it.coerceIn(0, 100)) }
                 profile.scanSpeedPercent?.let { put("scan_speed", it.coerceIn(0, 100)) }
                 profile.languageFilterPercent?.let { put("language_filter", it.coerceIn(0, 100)) }
+                profile.suppressedTextRules?.let { rules ->
+                    put("suppressed_text_rules", org.json.JSONArray().apply { rules.sorted().forEach(::put) })
+                }
             }
             if (values.length() > 0) put(packageName, values)
         }
@@ -77,6 +90,9 @@ object AppOcrProfileCodec {
         AppOcrField.SCAN_SPEED -> current.copy(scanSpeedPercent = value?.coerceIn(0, 100))
         AppOcrField.LANGUAGE_FILTER -> current.copy(languageFilterPercent = value?.coerceIn(0, 100))
     }
+
+    fun withSuppressedTextRules(current: AppOcrOverrides, rules: Set<String>): AppOcrOverrides =
+        current.copy(suppressedTextRules = rules.takeIf { it.isNotEmpty() })
 
     private fun JSONObject.optNullableInt(key: String): Int? =
         if (!has(key) || isNull(key)) null else optInt(key).takeIf { it in 0..100 }
@@ -115,6 +131,21 @@ object AppOcrProfileStore {
         val updated = AppOcrProfileCodec.withField(all[packageName] ?: AppOcrOverrides(), field, value)
         if (updated == AppOcrOverrides()) all.remove(packageName) else all[packageName] = updated
         preferences.edit().putString(KEY_PROFILES, AppOcrProfileCodec.encodeAll(all)).apply()
+    }
+
+    fun addSuppressedTextRules(context: Context, packageName: String, rules: Set<String>): Set<String> {
+        if (rules.isEmpty()) return emptySet()
+        val preferences = context.getSharedPreferences("capture_probe", Context.MODE_PRIVATE)
+        val all = allOverrides(context).toMutableMap()
+        val current = all[packageName] ?: AppOcrOverrides()
+        val existing = current.suppressedTextRules.orEmpty()
+        val added = rules - existing
+        if (added.isNotEmpty()) {
+            val updated = AppOcrProfileCodec.withSuppressedTextRules(current, existing + added)
+            all[packageName] = updated
+            preferences.edit().putString(KEY_PROFILES, AppOcrProfileCodec.encodeAll(all)).apply()
+        }
+        return added
     }
 
     fun reset(context: Context, packageName: String) {

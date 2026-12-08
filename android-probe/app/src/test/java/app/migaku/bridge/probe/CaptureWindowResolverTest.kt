@@ -101,4 +101,22 @@ class CaptureWindowResolverTest {
             region?.masks,
         )
     }
+
+    @Test
+    fun accessibilityTextMustBeWhollyInsideVisiblePaneAndOutsideFloatingTuningWindow() {
+        val region = CaptureWindowResolver.resolve("feed", listOf(
+            CaptureWindowInfo("feed", CaptureRect(0, 100, 1000, 1800), true, 2),
+            CaptureWindowInfo("app.migaku.bridge.probe", CaptureRect(150, 400, 900, 1200), true, 3),
+        ))!!
+
+        assertEquals(true, CaptureWindowResolver.isFullyVisible(CaptureRect(20, 200, 120, 250), region))
+        assertEquals(false, CaptureWindowResolver.isFullyVisible(CaptureRect(250, 500, 500, 560), region))
+        assertEquals(false, CaptureWindowResolver.isFullyVisible(CaptureRect(950, 1700, 1010, 1750), region))
+        assertEquals(false, CaptureWindowResolver.isFullyVisible(CaptureRect(20, 200, 120, 250), region.copy(masks = emptyList()).copy(
+            bounds = CaptureRect(40, 100, 1000, 1800),
+        )))
+        val scrollViewport = CaptureRect(0, 300, 1000, 1000)
+        assertEquals(true, CaptureWindowResolver.isWithinClip(CaptureRect(10, 400, 200, 450), scrollViewport))
+        assertEquals(false, CaptureWindowResolver.isWithinClip(CaptureRect(10, 950, 200, 1040), scrollViewport))
+    }
 }

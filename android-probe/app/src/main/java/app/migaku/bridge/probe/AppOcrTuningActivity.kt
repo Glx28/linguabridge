@@ -53,7 +53,7 @@ class AppOcrTuningActivity : Activity() {
             if (snapshot.packageName == selectedApp?.packageName) {
                 currentPreview = snapshot
                 renderPreview(snapshot)
-                if (calibrationPending && snapshot.source == "OCR" && snapshot.lines.isNotEmpty()) verifyCalibration(snapshot)
+                if (calibrationPending && snapshot.lines.isNotEmpty()) verifyCalibration(snapshot)
             }
         }
     }
@@ -394,7 +394,11 @@ class AppOcrTuningActivity : Activity() {
         previewGroups.removeAllViews()
         filteredGroups.removeAllViews()
         val profile = selectedApp?.let { AppOcrProfileStore.effective(this, it.packageName) }
-        val partition = OcrPreviewPartitionPolicy.partition(snapshot.lines, profile?.groupingPercent ?: 50)
+        val partition = OcrPreviewPartitionPolicy.partition(
+            snapshot.lines,
+            profile?.groupingPercent ?: 50,
+            profile?.suppressedTextRules.orEmpty(),
+        )
         val visibleGroups = partition.groups
         val languageFiltered = partition.languageFilteredLines
         previewEmpty.visibility = if (visibleGroups.isEmpty()) View.VISIBLE else View.GONE
@@ -465,7 +469,8 @@ class AppOcrTuningActivity : Activity() {
                     setOnClickListener { setGroupLabel(groupKey, lines, markingMode) }
                 })
                 val signal = when {
-                    line.accepted || !line.languageAccepted -> null
+                line.suppressedByAppRule -> "Hidden by this app's text filter"
+                line.accepted || !line.languageAccepted -> null
                     line.reason?.contains("confidence", true) == true -> "${line.confidence?.let { "${(it * 100).toInt()}% confidence" } ?: "Confidence unavailable"}"
                     line.reason?.startsWith("Below ") == true -> "${line.textHeightDp} dp text height"
                     else -> null
@@ -554,6 +559,7 @@ class AppOcrTuningActivity : Activity() {
         // The verification pass owns its immutable copy; clear the user's visible
         // checklist immediately so old yellow/red/green marks cannot look active.
         clearChecklistMarks()
+        AppOcrProfileStore.addSuppressedTextRules(this, app.packageName, result.suppressedTextRulesAdded)
         if (result.changed) {
             calibrationPending = true
             calibrationRounds = 0
@@ -603,6 +609,9 @@ class AppOcrTuningActivity : Activity() {
             if (before.groupingPercent != result.groupingPercent) {
                 add("Grouping: ${before.groupingPercent}% → ${result.groupingPercent}%")
             }
+            if (result.suppressedTextRulesAdded.isNotEmpty()) {
+                add("Added ${result.suppressedTextRulesAdded.size} app-specific text filter(s)")
+            }
         }
         val details = buildList {
             if (changes.isEmpty()) add("No settings changed for this sample.")
@@ -610,7 +619,7 @@ class AppOcrTuningActivity : Activity() {
             if (result.keepGroupsUnmatched > 0) add("Keep: ${result.keepGroupsUnmatched} marked group(s) still do not pass.")
             if (result.seeLessGroupsUnmatched > 0) add("See less: ${result.seeLessGroupsUnmatched} marked group(s) still pass.")
             if (result.splitGroupsUnmatched > 0) {
-                add("Split: ${result.splitGroupsUnmatched} marked group(s) have no separate line boundary in this preview, so grouping could not be calibrated for them.")
+                add("Split: ${result.splitGroupsUnmatched} marked group(s) still have no separable text or visual boundary in this preview.")
             }
             if (result.satisfied && changes.isEmpty()) add("The current settings already match your checklist.")
             if (result.changed) add("Checking the next live OCR pass.")
@@ -654,7 +663,8 @@ class AppOcrTuningActivity : Activity() {
 
     private fun labeledGroups(snapshot: OcrPreviewSnapshot): List<LabeledOcrGroup> {
         val grouping = selectedApp?.let { AppOcrProfileStore.effective(this, it.packageName).groupingPercent } ?: 50
-        val partition = OcrPreviewPartitionPolicy.partition(snapshot.lines, grouping)
+        val profile = selectedApp?.let { AppOcrProfileStore.effective(this, it.packageName) }
+        val partition = OcrPreviewPartitionPolicy.partition(snapshot.lines, grouping, profile?.suppressedTextRules.orEmpty())
         val groups = partition.groups.map { it to it.visibleTargetLines } +
             partition.languageFilteredGroups.map { it to it.languageFilteredLines }
         return groups.mapNotNull { (group, lines) ->

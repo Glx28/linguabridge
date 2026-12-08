@@ -17,6 +17,7 @@ data class OcrPreviewLine(
     val top: Int = 0,
     val right: Int = 0,
     val bottom: Int = 0,
+    val suppressedByAppRule: Boolean = false,
 )
 
 data class OcrPreviewSnapshot(

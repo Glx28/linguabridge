@@ -197,6 +197,56 @@ class AppOcrProfileTest {
     }
 
     @Test
+    fun splitCalibrationCanSubdivideRednoteMetadataInsideOneAccessibilityLine() {
+        val composite = OcrPreviewLine(
+            "视频 Following 10/2 | 示例标题 | 城市 来自测试作者A 10赞",
+            "post", 20, .9, true, "Included", top = 10, bottom = 40,
+        )
+        val splitResult = AppOcrCalibrationPolicy.calibrate(
+            listOf(LabeledOcrGroup("post", OcrGroupLabel.SPLIT, listOf(composite))),
+            AppOcrProfile(30, 0, 50, 50),
+        )!!
+
+        assertTrue(splitResult.satisfied)
+        assertTrue(splitResult.groupingPercent >= TextSnapshotBuilder.FORCE_LINE_SPLIT_PERCENT)
+        val parts = OcrPreviewPartitionPolicy.partition(listOf(composite), splitResult.groupingPercent).groups
+            .map { it.lines.single().text }
+        assertEquals(listOf("视频", "Following 10/2", "示例标题", "城市", "来自测试作者A", "10赞"), parts)
+
+        val seeLess = AppOcrCalibrationPolicy.calibrate(
+            listOf(LabeledOcrGroup("tag", OcrGroupLabel.SEE_LESS, listOf(
+                OcrPreviewLine("视频", "post", 20, .9, true, "Included"),
+            ))),
+            AppOcrProfile(30, 0, splitResult.groupingPercent, 50),
+        )!!
+        assertTrue(seeLess.satisfied)
+        assertTrue(seeLess.suppressedTextRulesAdded.isNotEmpty())
+        assertTrue(OcrTextSegmentationPolicy.isSuppressed("视频", seeLess.suppressedTextRulesAdded))
+        assertFalse(OcrTextSegmentationPolicy.isSuppressed("这是视频标题", seeLess.suppressedTextRulesAdded))
+    }
+
+    @Test
+    fun appLearnedAuthorRuleRemovesOnlyTheMetadataPiece() {
+        val rule = OcrTextSegmentationPolicy.rulesFor("来自测试作者A")
+        assertEquals("视频 Following 10/2 示例标题 城市 10赞",
+            OcrTextSegmentationPolicy.removeSuppressed(
+                "视频 Following 10/2 | 示例标题 | 城市 来自测试作者B 10赞",
+                rule,
+            ),
+        )
+    }
+
+    @Test
+    fun profileCodecPersistsAppSpecificTextFilters() {
+        val exactRule = OcrTextSegmentationPolicy.rulesFor("private sample phrase").single()
+        assertTrue(exactRule.startsWith("exact-sha256:"))
+        assertFalse(exactRule.contains("private sample phrase"))
+        val overrides = AppOcrOverrides(suppressedTextRules = setOf("role:author-metadata", exactRule))
+        val encoded = AppOcrProfileCodec.encodeAll(mapOf("com.example.feed" to overrides))
+        assertEquals(overrides, AppOcrProfileCodec.decodeAll(encoded)["com.example.feed"])
+    }
+
+    @Test
     fun textHeightGateUsesDensityAndZeroDisablesIt() {
         val block = TextBlock("small", 0, 0, 30, 24)
         assertTrue(OcrAutoDeliveryPolicy.passesMinimumTextHeight(block, 12, 2f))
@@ -220,13 +270,20 @@ class AppOcrProfileTest {
         assertTrue(keep.languageAccepted)
         assertTrue(keep.textHeightDp >= result.minimumTextHeightDp)
         assertTrue(keep.confidence!! * 100 >= result.confidencePercent)
-        assertFalse(noise.textHeightDp >= result.minimumTextHeightDp && noise.confidence!! * 100 >= result.confidencePercent)
+        assertTrue(OcrTextSegmentationPolicy.isSuppressed(noise.text, result.suppressedTextRulesAdded))
+        assertFalse(OcrTextSegmentationPolicy.isSuppressed(keep.text, result.suppressedTextRulesAdded))
         assertTrue(AppOcrCalibrationPolicy.isSatisfied(
             listOf(
                 LabeledOcrGroup("k", OcrGroupLabel.KEEP, listOf(keep)),
                 LabeledOcrGroup("n", OcrGroupLabel.SEE_LESS, listOf(noise)),
             ),
-            AppOcrProfile(result.confidencePercent, result.minimumTextHeightDp, 50, 50),
+            AppOcrProfile(
+                result.confidencePercent,
+                result.minimumTextHeightDp,
+                50,
+                50,
+                suppressedTextRules = result.suppressedTextRulesAdded,
+            ),
         ))
     }
 

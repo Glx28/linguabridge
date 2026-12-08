@@ -64,6 +64,21 @@ internal object CaptureWindowResolver {
         return false
     }
 
+    /** Accessibility nodes must not contribute text hidden by an overlapping window. */
+    fun isFullyVisible(bounds: CaptureRect, region: CaptureWindowRegion?): Boolean {
+        if (!bounds.isValid()) return false
+        if (region == null) return true
+        val source = region.bounds
+        if (bounds.left < source.left || bounds.top < source.top ||
+            bounds.right > source.right || bounds.bottom > source.bottom
+        ) return false
+        return region.masks.none(bounds::intersects)
+    }
+
+    fun isWithinClip(bounds: CaptureRect, clip: CaptureRect?): Boolean = clip == null ||
+        bounds.left >= clip.left && bounds.top >= clip.top &&
+        bounds.right <= clip.right && bounds.bottom <= clip.bottom
+
     /** Reject OCR results when a pane moved, resized, changed identity, or gained an overlay. */
     fun sameCaptureGeometry(first: CaptureWindowRegion, second: CaptureWindowRegion?): Boolean =
         second != null &&

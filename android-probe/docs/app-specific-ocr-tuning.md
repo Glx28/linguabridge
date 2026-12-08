@@ -45,20 +45,33 @@ OCR geometry overlaps slightly. At grouping values of 75 and above, independentl
 recognized sentences are sent as separate reader entries instead of being
 recombined into one large parse. At 90% and above, every recognized line inside
 one accessibility/OCR group is forced into its own reader entry and preview group.
-A truly single line with no sentence boundary cannot be split without inventing
-a boundary.
+The workbench also subdivides a composite feed line at explicit post separators
+and common metadata boundaries, including content-type tags, `来自…` author labels,
+and engagement counts. This makes those pieces independently selectable when an
+accessibility node combines them with a post title. See less calibration saves an
+app-scoped rule for a marked metadata role (or hash of an exact phrase), so the
+same author/engagement field can be removed from later posts without raising the
+global text-size threshold. The profile stores a digest instead of the marked
+phrase. These rules affect only the selected app.
+
+Sub-line pieces share their source line's OCR confidence and text-height evidence;
+the workbench does not present those inherited values as per-word measurements.
+If a source exposes neither a geometry boundary nor a recognized text separator,
+the piece cannot be split automatically without inventing a boundary.
 
 Mark groups as needed, then choose **Auto calibrate**. Keep and See less marks
 can include candidates currently inside **Filtered language**; calibration
 searches text height, OCR confidence, and language-filter sensitivity together.
-Split marks search grouping aggressiveness using the live line boxes. The
+Split marks search grouping aggressiveness using the live line boxes and supported
+text sub-line boundaries. The
 calibration applies independently solvable settings even when one mark cannot
 be satisfied, clears the active language's local reader text and recent activity,
 then shows a neutral summary of changed settings and unmatched marks. It requests
 a fresh live OCR pass and verifies the result, with at most three additional
-passes if the live sample changes. A single OCR line is splittable when its text
-contains sentence boundaries or multiple recognized lines; a genuinely
-indivisible line is reported as unmatched without blocking other changes.
+passes if the live sample changes. A composite accessibility line is splittable
+when it contains sentence boundaries, explicit separators, or recognized feed
+metadata; a genuinely indivisible line is reported as unmatched without blocking
+other changes.
 
 Calibration cannot override explicit conflicting-language evidence,
 sensitive-input masking, app exclusions, or other privacy checks. Ambiguous
@@ -81,7 +94,10 @@ package IDs internally and displays the launcher's friendly label and icon.
 On Android versions that support it, the capture service requests a
 window-specific screenshot (`takeScreenshotOfWindow`) for the selected source
 window. This limits recognition to that window and keeps OCR coordinates mapped
-to its bounds. Split-screen behavior still depends on Android version, OEM window
+to its bounds. Accessibility text is also rejected when it is covered by a higher
+window such as the floating tuning panel, or clipped by a scrollable viewport.
+When the source is no longer visible, the live preview is cleared instead of
+retaining stale text from the last visible frame. Split-screen behavior still depends on Android version, OEM window
 management, and whether the source app remains visible alongside LinguaBridge.
 Validate the live preview on each target device and layout; window-capture
 availability alone does not guarantee every split-screen arrangement.
@@ -91,17 +107,17 @@ availability alone does not guarantee every split-screen arrangement.
 Validated on the development host with:
 
 ```sh
-./gradlew :shared-core-kotlin:test :app:testDebugUnitTest :app:assembleDebug --console=plain
+./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
 ```
 
-The latest run passed 112 Android app tests and 42 shared-core tests, with no
-failures, and built the debug APK.
-The APK was installed over an existing development installation without
-clearing application data. Automated tests cover profile persistence, language
-sensitivity, group marking, split calibration, reader delivery and capture
-policy. A live preview requires the selected source app to remain visible beside
-LinguaBridge and should be checked on the target device before relying on
-device-specific window behavior.
+The latest run passed 116 Android app tests and built the debug APK. The APK was
+installed over the existing development installation without clearing
+application data. Automated tests cover profile persistence, learned text rules,
+occlusion and scroll clipping, language sensitivity, group marking, split
+calibration, reader delivery and capture policy. On-device inspection confirmed
+that the preview clears when Rednote is no longer visible. The exact floating or
+split-screen layout should still be checked while both apps are visible because
+window geometry and accessibility clipping vary by device.
 
 The workbench does not change the OCR model or add new capture permissions. App
 profiles control minimum OCR text height, confidence, language sensitivity,
