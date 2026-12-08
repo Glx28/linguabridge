@@ -73,6 +73,7 @@ class AccessibilityCaptureService : AccessibilityService() {
     private var scrollEventsSinceLog = 0
     private var contentEventsSinceLog = 0
     private var textEventsSinceLog = 0
+    private var pendingTuningPackage: String? = null
     private val visualChangeDetector = VisualChangeDetector()
     private var ocrScreenshotRequestCount = 0
     private var lastOcrScreenshotRequestAt = Long.MIN_VALUE
@@ -127,6 +128,37 @@ class AccessibilityCaptureService : AccessibilityService() {
             captureCurrentWindow(packageName, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
             if (ocrPollingPackage == packageName) handler.postDelayed(this, nextOcrPollDelay())
         }
+    }
+
+    private val tuningRefreshRunnable = Runnable {
+        val packageName = pendingTuningPackage ?: return@Runnable
+        if (serviceDestroyed) return@Runnable
+        if (isCaptureSuspended()) {
+            OcrTuningPreview.updateStatus(packageName, "Capture is paused or the screen is locked")
+            return@Runnable
+        }
+        if (isExcluded(packageName)) {
+            OcrTuningPreview.updateStatus(packageName, "This app is excluded from capture")
+            return@Runnable
+        }
+        val root = sourceRootFor(packageName)
+        if (root == null) {
+            OcrTuningPreview.updateStatus(packageName, "Keep this app visible beside LinguaBridge for live tuning")
+            return@Runnable
+        }
+        @Suppress("DEPRECATION")
+        root.recycle()
+        if (ocrInFlight) {
+            scheduleTuningRefreshRetry()
+            return@Runnable
+        }
+        visualChangeDetector.reset()
+        OcrTuningPreview.updateStatus(packageName, "Refreshing live OCR…")
+        captureCurrentWindow(packageName, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, forcePublish = true)
+    }
+
+    private fun scheduleTuningRefreshRetry() {
+        handler.postDelayed(tuningRefreshRunnable, PROFILE_REFRESH_RETRY_MS)
     }
 
     override fun onServiceConnected() {
@@ -265,6 +297,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         handler.removeCallbacks(captureRunnable)
         handler.removeCallbacks(stabilityCheckRunnable)
         handler.removeCallbacks(ocrPollRunnable)
+        handler.removeCallbacks(tuningRefreshRunnable)
         // The runnable is gone, so retaining its package would make the next
         // accessibility event believe polling was already initialized and skip
         // scheduling a replacement timer.
@@ -275,6 +308,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         handler.removeCallbacks(captureRunnable)
         handler.removeCallbacks(stabilityCheckRunnable)
         handler.removeCallbacks(ocrPollRunnable)
+        handler.removeCallbacks(tuningRefreshRunnable)
         activeOcrRequestTimeout?.let(handler::removeCallbacks)
         activeOcrRequestFinished?.set(true)
         activeOcrRequestTimeout = null
@@ -353,12 +387,23 @@ class AccessibilityCaptureService : AccessibilityService() {
             unlabeledVisualRegions,
             visualNodeStats,
         )
-        val blocks = TextSnapshotBuilder.build(candidates)
+        val rawBlocks = TextSnapshotBuilder.build(candidates)
         latestNativePackage = rootPackage
-        latestNativeBlocks = blocks
         latestSensitiveInputVisible = sensitiveInputVisible[0]
         latestSensitiveInputUnmaskable = sensitiveInputUnmaskable[0]
         latestSensitiveInputMasks = sensitiveInputMasks.distinct()
+        val profile = AppOcrProfileStore.effective(this, rootPackage)
+        if (latestSensitiveInputUnmaskable) {
+            OcrTuningPreview.publish(
+                OcrPreviewSnapshot(rootPackage, System.currentTimeMillis(), "OCR", "Preview hidden for sensitive input", emptyList()),
+            )
+        } else {
+            OcrTuningPreview.publish(previewSnapshot(rootPackage, rawBlocks, "Accessibility", "Live source updated", profile, selectedLanguage()))
+        }
+        val blocks = rawBlocks.filter {
+            OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, resources.displayMetrics.density)
+        }
+        latestNativeBlocks = blocks
         latestUnlabeledVisualRegions = unlabeledVisualRegions.size
         if (visualNodeStats[0] > 0) {
             logOcrDiagnostic(
@@ -422,10 +467,59 @@ class AccessibilityCaptureService : AccessibilityService() {
     }
 
     private fun groupedText(blocks: List<TextBlock>): String {
-        val aggressiveness = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-            .getInt(GROUPING_AGGRESSIVENESS_KEY, 50)
-            .coerceIn(0, 100) / 100f
-        return TextSnapshotBuilder.groupedText(blocks, aggressiveness)
+        return groupedText(blocks, null)
+    }
+
+    private fun groupedText(blocks: List<TextBlock>, packageName: String?): String {
+        val aggressiveness = packageName?.let { AppOcrProfileStore.effective(this, it).groupingPercent }
+            ?: getSharedPreferences(PREFERENCES, MODE_PRIVATE).getInt(GROUPING_AGGRESSIVENESS_KEY, 50)
+        return TextSnapshotBuilder.groupedText(blocks, aggressiveness.coerceIn(0, 100) / 100f)
+    }
+
+    private fun previewSnapshot(
+        packageName: String,
+        blocks: List<TextBlock>,
+        source: String,
+        status: String,
+        profile: AppOcrProfile,
+        language: LearningLanguage,
+        contextAcceptedGroups: Set<String> = emptySet(),
+        density: Float = resources.displayMetrics.density,
+    ): OcrPreviewSnapshot {
+        val lines = blocks.take(MAX_TUNING_PREVIEW_LINES).map { block ->
+            val heightDp = if (density > 0f) ((block.bottom - block.top).coerceAtLeast(0) / density).toInt() else 0
+            val sizePass = OcrAutoDeliveryPolicy.passesMinimumTextHeight(block, profile.minimumTextHeightDp, density)
+            val confidencePass = OcrAutoDeliveryPolicy.passesQuality(block, profile.confidencePercent)
+            val languagePass = OcrAutoDeliveryPolicy.matchesLanguage(
+                block,
+                language,
+                contextAccepted = block.semanticGroupId in contextAcceptedGroups,
+                languageFilterPercent = profile.languageFilterPercent,
+            )
+            val reason = when {
+                !sizePass -> "Below ${profile.minimumTextHeightDp} dp text size"
+                !confidencePass -> "Below ${profile.confidencePercent}% confidence"
+                !languagePass -> "Filtered by language"
+                else -> "Included"
+            }
+            OcrPreviewLine(
+                text = block.text,
+                groupId = block.semanticGroupId,
+                textHeightDp = heightDp,
+                confidence = block.confidence,
+                accepted = sizePass && confidencePass && languagePass,
+                reason = reason,
+                languageAccepted = languagePass,
+                languageEvidence = OcrAutoDeliveryPolicy.languageEvidence(block, language),
+                languageContextAccepted = block.semanticGroupId in contextAcceptedGroups,
+                left = block.left,
+                top = block.top,
+                right = block.right,
+                bottom = block.bottom,
+            )
+        }
+        val shownStatus = if (blocks.size > lines.size) "$status · showing ${lines.size} of ${blocks.size}" else status
+        return OcrPreviewSnapshot(packageName, System.currentTimeMillis(), source, shownStatus, lines)
     }
 
     private fun publishSnapshot(
@@ -437,7 +531,7 @@ class AccessibilityCaptureService : AccessibilityService() {
         source: String = "accessibility",
         languageEvidenceLanguage: String? = null,
     ) {
-        val rawText = groupedText(blocks)
+        val rawText = groupedText(blocks, packageName)
         val key = "$packageName\u0000$rawText"
         val changed = key != lastSnapshotKey
         if (!changed && !stabilityCheck && !forcePublish) return
@@ -480,6 +574,8 @@ class AccessibilityCaptureService : AccessibilityService() {
         )
         val language = selectedLanguage()
         val gate = captureGates[language] ?: return
+        val appOcrProfile = AppOcrProfileStore.effective(this, event.applicationId)
+        val languageFilterPercent = appOcrProfile.languageFilterPercent
         gate.setDuplicateTtl(selectedDuplicateTtl())
         val now = SystemClock.elapsedRealtime()
         val coreEvent = app.migaku.bridge.core.CaptureEvent(
@@ -491,6 +587,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             contentId = event.contentId,
             languageHint = event.languageHint,
             languageEvidenceLanguage = event.languageEvidenceLanguage,
+            languageFilterPercent = languageFilterPercent,
             isSnapshot = event.isSnapshot,
             visibilityId = event.visibilityId,
             textSegments = event.blocks.map { block ->
@@ -521,6 +618,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             event.blocks.map { block ->
                 app.migaku.bridge.core.CaptureTextSegment(block.text, block.semanticGroupId)
             },
+            groupingPercent = appOcrProfile.groupingPercent,
         )
         deliveryUnits.forEachIndexed { index, unit ->
             // This is a Migaku Web reader feed handoff, not a parsing callback.
@@ -745,7 +843,7 @@ class AccessibilityCaptureService : AccessibilityService() {
     private fun requestOcrSnapshot(eventPackage: String, eventType: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || serviceDestroyed || ocrInFlight) return
         val now = SystemClock.elapsedRealtime()
-        val ocrSpeed = ocrScanSpeedPercent()
+        val ocrSpeed = ocrScanSpeedPercent(eventPackage)
         val minimumRequestInterval = CapturePrivacyPolicy.minimumOcrIntervalMillis(
             DEFAULT_MIN_OCR_REQUEST_INTERVAL_MS,
             ocrSpeed,
@@ -1213,7 +1311,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             }
         }
         if (lines.isNullOrEmpty() || failure != null) finalize(emptySet())
-        else identifyAmbiguousOcrGroupsAsync(language, lines, finalize)
+        else identifyAmbiguousOcrGroupsAsync(eventPackage, language, lines, finalize)
     }
 
     private fun finishOcrOnMain(
@@ -1333,7 +1431,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                 return@post
             }
             val recognizedBlocks = TextSnapshotBuilder.build(lines.orEmpty())
-            val ocrText = groupedText(recognizedBlocks)
+            val ocrText = groupedText(recognizedBlocks, eventPackage)
             ocrBackoff.observe(ocrText)
             if (ocrPollingPackage == eventPackage) {
                 val nextDelay = nextOcrPollDelay()
@@ -1344,10 +1442,13 @@ class AccessibilityCaptureService : AccessibilityService() {
                         "nextDelayMs=$actualDelay",
                 )
             }
-            val confidenceThreshold = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-                .getInt(OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT, OcrAutoDeliveryPolicy.DEFAULT_MIN_LINE_CONFIDENCE_PERCENT)
-                .coerceIn(0, 100)
-            val qualityBlocks = recognizedBlocks.filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
+            val profile = AppOcrProfileStore.effective(this, eventPackage)
+            val confidenceThreshold = profile.confidencePercent
+            val density = resources.displayMetrics.density
+            val sizeBlocks = recognizedBlocks.filter {
+                OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, density)
+            }
+            val qualityBlocks = sizeBlocks.filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
             val decisions = qualityBlocks.flatMap { TargetLanguageFilter(language).processText(it.text) }
             val contextAcceptedGroups = qualityBlocks.asSequence()
                 .filter { it.semanticGroupId != null }
@@ -1358,11 +1459,32 @@ class AccessibilityCaptureService : AccessibilityService() {
                 }
                 .keys
                 .plus(languageEvidenceGroups)
+                .filterNotNull()
+                .toSet()
             val ocrBlocks = qualityBlocks.filter { block ->
                 OcrAutoDeliveryPolicy.matchesLanguage(
                     block,
                     language,
                     contextAccepted = block.semanticGroupId in contextAcceptedGroups,
+                    languageFilterPercent = profile.languageFilterPercent,
+                )
+            }
+            if (latestSensitiveInputUnmaskable) {
+                OcrTuningPreview.publish(
+                    OcrPreviewSnapshot(eventPackage, System.currentTimeMillis(), "OCR", "Preview hidden for sensitive input", emptyList()),
+                )
+            } else {
+                OcrTuningPreview.publish(
+                    previewSnapshot(
+                        eventPackage,
+                        recognizedBlocks,
+                        "OCR",
+                        "Live OCR updated · ${recognizedBlocks.size} text lines",
+                        profile,
+                        language,
+                        contextAcceptedGroups,
+                        density,
+                    ),
                 )
             }
             val hasLineConfidence = recognizedBlocks.count { it.confidence != null }
@@ -1434,16 +1556,24 @@ class AccessibilityCaptureService : AccessibilityService() {
      * executor while these optional hypotheses are produced.
      */
     private fun identifyAmbiguousOcrGroupsAsync(
+        packageName: String,
         language: LearningLanguage,
         lines: List<TextSnapshotBuilder.Candidate>,
         onComplete: (Set<String>) -> Unit,
     ) {
         val filter = TargetLanguageFilter(language)
-        val confidenceThreshold = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-            .getInt(OcrAutoDeliveryPolicy.KEY_MIN_LINE_CONFIDENCE_PERCENT, OcrAutoDeliveryPolicy.DEFAULT_MIN_LINE_CONFIDENCE_PERCENT)
-            .coerceIn(0, 100)
+        val profile = AppOcrProfileStore.effective(this, packageName)
+        val confidenceThreshold = profile.confidencePercent
         val groups = TextSnapshotBuilder.build(lines)
+            .filter { OcrAutoDeliveryPolicy.passesMinimumTextHeight(it, profile.minimumTextHeightDp, resources.displayMetrics.density) }
             .filter { OcrAutoDeliveryPolicy.passesQuality(it, confidenceThreshold) }
+            .filter {
+                !OcrAutoDeliveryPolicy.matchesLanguage(
+                    it,
+                    language,
+                    languageFilterPercent = profile.languageFilterPercent,
+                )
+            }
             .filter { filter.languageEvidenceReason(it.text) != null }
             .groupBy { it.semanticGroupId }
             .mapNotNull { (groupId, blocks) ->
@@ -1626,8 +1756,9 @@ class AccessibilityCaptureService : AccessibilityService() {
             !latestSensitiveInputUnmaskable &&
             CaptureSourceFusion.hasConfidentTargetText(latestNativeBlocks, selectedLanguage())
 
-    private fun ocrScanSpeedPercent(): Int = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-        .getInt(OCR_SCAN_SPEED_KEY, DEFAULT_OCR_SCAN_SPEED)
+    private fun ocrScanSpeedPercent(packageName: String? = ocrPollingPackage): Int = packageName?.let {
+        AppOcrProfileStore.effective(this, it).scanSpeedPercent
+    } ?: getSharedPreferences(PREFERENCES, MODE_PRIVATE).getInt(OCR_SCAN_SPEED_KEY, DEFAULT_OCR_SCAN_SPEED)
 
 
     companion object {
@@ -1651,6 +1782,9 @@ class AccessibilityCaptureService : AccessibilityService() {
         )
         private const val OCR_DIAGNOSTIC_INTERVAL_MS = 10_000L
         private const val ACCESSIBILITY_SUMMARY_INTERVAL_MS = 10_000L
+        private const val PROFILE_REFRESH_DEBOUNCE_MS = 300L
+        private const val PROFILE_REFRESH_RETRY_MS = 350L
+        private const val MAX_TUNING_PREVIEW_LINES = 100
         private const val SCREEN_OFF_RECHECK_MS = 5_000L
         private const val VISUAL_THUMBNAIL_LONGEST_EDGE = 128
         private const val MAX_LANGUAGE_ID_GROUPS_PER_PASS = 6
@@ -1699,6 +1833,20 @@ class AccessibilityCaptureService : AccessibilityService() {
 
         fun updateCaptureEnabled(enabled: Boolean) {
             activeService?.handler?.post { activeService?.onCaptureEnabledChanged(enabled) }
+        }
+
+        fun refreshAppOcrProfile(packageName: String) {
+            val service = activeService
+            if (service == null) {
+                OcrTuningPreview.updateStatus(packageName, "Accessibility capture service is disconnected")
+                return
+            }
+            service.handler.post {
+                if (service.serviceDestroyed) return@post
+                service.pendingTuningPackage = packageName
+                service.handler.removeCallbacks(service.tuningRefreshRunnable)
+                service.handler.postDelayed(service.tuningRefreshRunnable, PROFILE_REFRESH_DEBOUNCE_MS)
+            }
         }
     }
 }

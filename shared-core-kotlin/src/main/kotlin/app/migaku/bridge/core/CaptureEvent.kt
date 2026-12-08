@@ -12,6 +12,8 @@ data class CaptureEvent(
     val languageHint: String? = null,
     /** Target language independently resolved for uncertain lines in this snapshot. */
     val languageEvidenceLanguage: String? = null,
+    /** Optional per-source language sensitivity (0 strict, 50 legacy, 100 permissive). */
+    val languageFilterPercent: Int? = null,
     val isSnapshot: Boolean = true,
     val visibilityId: String? = null,
     /** Text fragments retain their source semantic group for safe local context. */

@@ -30,11 +30,13 @@ class StableTextCaptureGateTest {
         text: String,
         contentId: String = "window",
         languageEvidenceLanguage: String? = null,
+        languageFilterPercent: Int? = null,
         textSegments: List<CaptureTextSegment> = emptyList(),
     ) = CaptureEvent(
         eventId = "event", timestampEpochSeconds = 1.0, source = "accessibility",
         applicationId = "fixture.app", rawText = text, contentId = contentId,
         languageEvidenceLanguage = languageEvidenceLanguage,
+        languageFilterPercent = languageFilterPercent,
         isSnapshot = true, visibilityId = "surface-1",
         textSegments = textSegments,
     )
@@ -104,6 +106,30 @@ class StableTextCaptureGateTest {
         val ambiguousHan = event("東京大阪名古屋京都北海道")
         assertEquals(emptyList<String>(), zh.process(ambiguousHan, 1_000))
         assertEquals(emptyList<String>(), zh.process(ambiguousHan, 1_750))
+    }
+
+    @Test
+    fun relaxedSourceSensitivityCanDeliverAmbiguousHanOnlyTextAfterStabilization() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE)
+        val candidate = event("你也在吗", languageFilterPercent = 80)
+        assertEquals(emptyList<String>(), gate.process(candidate, 0))
+        assertEquals(listOf("你也在吗"), gate.process(candidate, 750))
+    }
+
+    @Test
+    fun defaultSensitivityKeepsAmbiguousHanOnlyTextRejected() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE)
+        val candidate = event("你也在吗", languageFilterPercent = 50)
+        assertEquals(emptyList<String>(), gate.process(candidate, 0))
+        assertEquals(emptyList<String>(), gate.process(candidate, 750))
+    }
+
+    @Test
+    fun maximumLanguageSensitivityStillRejectsExplicitlyJapaneseTextForChineseTarget() {
+        val gate = StableTextCaptureGate(LearningLanguage.CHINESE)
+        val candidate = event("今日はいい天気です", languageFilterPercent = 100)
+        assertEquals(emptyList<String>(), gate.process(candidate, 0))
+        assertEquals(emptyList<String>(), gate.process(candidate, 750))
     }
 
     @Test

@@ -160,7 +160,7 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
         return spans
     }
 
-    private fun splitSentences(text: String): List<String> = SENTENCE_SPLIT.split(text).map(::normalize).filter(String::isNotEmpty)
+    private fun splitSentences(text: String): List<String> = CaptureSentenceBoundary.split(text).map(::normalize).filter(String::isNotEmpty)
     private fun hasEnglishMarker(text: String): Boolean = WORD.findAll(text).any { it.value.lowercase(Locale.ROOT) in englishMarkers }
 
     private fun accept(text: String, language: String, confidence: Double, reason: String): TextDecision =
@@ -179,7 +179,6 @@ class TargetLanguageFilter(private val target: LearningLanguage) {
             .replace(Regex("[\\t\\u00a0 ]+"), " ")
             .replace(Regex("\\s+([,.;:!?，。；：！？、])"), "$1").trim()
 
-        private val SENTENCE_SPLIT = Regex("(?<=[.!?。！？…])\\s+|[\\r\\n]+")
         private val URL = Regex("https?://\\S+|www\\.\\S+", RegexOption.IGNORE_CASE)
         private val HAN = Regex("[\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]")
         private val KANA = Regex("[\\u3040-\\u30ff\\u31f0-\\u31ff]")

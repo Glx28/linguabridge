@@ -1,7 +1,9 @@
 package app.migaku.bridge.probe
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
 
@@ -151,6 +153,29 @@ class TextSnapshotBuilderTest {
         assertEquals(TextSnapshotBuilder.groupedText(normalScale, 1f), TextSnapshotBuilder.groupedText(doubledScale, 1f))
         assertEquals("first\nsecond", TextSnapshotBuilder.groupedText(normalScale, 0f))
         assertEquals("first\n\nsecond", TextSnapshotBuilder.groupedText(normalScale, 1f))
+    }
+
+    @Test
+    fun maximumGroupingAggressivenessCanSeparateNearTouchingOcrLines() {
+        val lines = listOf(
+            TextBlock("第一段", 0, 0, 100, 20, semanticGroupId = "post"),
+            // OCR line bounds can overlap slightly even when the rendered text has a
+            // perceptible row boundary, especially in dense social-media captions.
+            TextBlock("第二段", 0, 18, 100, 38, semanticGroupId = "post"),
+        )
+
+        assertFalse(TextSnapshotBuilder.separatesByVisualGap(lines[0], lines[1], .5f))
+        assertTrue(TextSnapshotBuilder.separatesByVisualGap(lines[0], lines[1], 1f))
+        assertEquals("第一段\n\n第二段", TextSnapshotBuilder.groupedText(lines, 1f))
+    }
+
+    @Test
+    fun maximumGroupingForcesBoundariesBetweenLinesInOneSemanticPost() {
+        val lines = listOf(
+            TextBlock("帖子第一行", 0, 0, 100, 24, semanticGroupId = "post"),
+            TextBlock("帖子第二行", 0, 20, 100, 44, semanticGroupId = "post"),
+        )
+        assertEquals("帖子第一行\n\n帖子第二行", TextSnapshotBuilder.groupedText(lines, .9f))
     }
 
     @Test

@@ -171,7 +171,7 @@ class LocalReaderHostService : Service() {
             return true
         }
 
-        fun clearReaderContent(): Int = activeService?.feed?.clear() ?: 0
+        fun clearReaderContent(language: String? = null): Int = activeService?.feed?.clear(language) ?: 0
 
         fun updateLearningLanguage() {
             activeService?.refreshReaderStatus()

@@ -681,6 +681,28 @@ class MainActivity : Activity() {
             })
         })
 
+        val languageFilter = preferences.getInt(AppOcrProfileStore.KEY_GLOBAL_LANGUAGE_FILTER, AppOcrLanguageSensitivity.DEFAULT_PERCENT).coerceIn(0, 100)
+        val languageFilterLabel = label("Language filter sensitivity · ${AppOcrLanguageSensitivity.label(languageFilter)}", 13f, TEXT, bold = true)
+        card.addView(languageFilterLabel, params(top = 8))
+        card.addView(label("Default for apps without an override. Higher values include more ambiguous target-language text; clear evidence for another language stays filtered.", 12f, SECONDARY), params(top = 2))
+        card.addView(SeekBar(this).apply {
+            max = 100
+            progress = languageFilter
+            contentDescription = "Language filter sensitivity. Higher values include more ambiguous text in the selected learning language."
+            progressTintList = ColorStateList.valueOf(PURPLE)
+            thumbTintList = ColorStateList.valueOf(TEAL)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        preferences.edit().putInt(AppOcrProfileStore.KEY_GLOBAL_LANGUAGE_FILTER, progress).apply()
+                        languageFilterLabel.text = "Language filter sensitivity · ${AppOcrLanguageSensitivity.label(progress)}"
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        })
+
         val speed = preferences.getInt(KEY_OCR_SCAN_SPEED, 50).coerceIn(0, 100)
         val speedLabel = label("OCR scan responsiveness · $speed%", 13f, TEXT, bold = true)
         card.addView(speedLabel, params(top = 8))
@@ -705,6 +727,9 @@ class MainActivity : Activity() {
         card.addView(label("OCR models", 14f, PURPLE, bold = true), params(top = 12))
         card.addView(label("Install only the scripts you need. Google Play services manages model storage and does not expose model sizes.", 12f, SECONDARY), params(top = 2))
         card.addView(actionButton("Manage OCR models", SURFACE_ALT) { showOcrModelManager() }, params(top = 6))
+        card.addView(actionButton("Tune OCR for an app", SURFACE_ALT) {
+            startActivity(Intent(this, AppOcrTuningActivity::class.java))
+        }, params(top = 6))
         card.addView(label("Application exclusions", 14f, PURPLE, bold = true), params(top = 12))
         val excludedCount = label("", 12f, SECONDARY)
         val manageExclusions = actionButton("Manage", SURFACE_ALT) {

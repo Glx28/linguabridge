@@ -17,6 +17,12 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 
+internal data class InstalledAppOption(
+    val label: String,
+    val packageName: String,
+    val icon: Drawable?,
+)
+
 /** Native launcher-app picker. Package IDs stay in preferences; users see friendly app names. */
 internal object InstalledAppExclusionsDialog {
     private data class AppRow(
@@ -26,6 +32,29 @@ internal object InstalledAppExclusionsDialog {
         val isDefault: Boolean = false,
         val isInstalled: Boolean = true,
     )
+
+    fun listInstalledApps(activity: Activity): List<InstalledAppOption> {
+        val pm = activity.packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launchable = runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                // Some OEM/store-installed launcher activities are resolvable but
+                // not marked DEFAULT. MATCH_DEFAULT_ONLY incorrectly hid those
+                // installed apps (including Rednote on the test phone).
+                pm.queryIntentActivities(launchIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launchIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+        return launchable.mapNotNull { info ->
+            val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+            val label = runCatching { info.loadLabel(pm)?.toString()?.trim().orEmpty() }.getOrDefault("")
+                .ifBlank { packageName }
+            InstalledAppOption(label, packageName, runCatching { info.loadIcon(pm) }.getOrNull())
+        }.distinctBy(InstalledAppOption::packageName)
+            .sortedBy { it.label.lowercase() }
+    }
 
     fun show(
         activity: Activity,
@@ -124,23 +153,9 @@ internal object InstalledAppExclusionsDialog {
 
     private fun listApps(activity: Activity, selected: Set<String>): List<AppRow> {
         val pm = activity.packageManager
-        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val launchable = runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                pm.queryIntentActivities(launchIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(launchIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-        }.getOrDefault(emptyList())
-
-        val installedApps = launchable.mapNotNull { info ->
-            val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = runCatching { info.loadLabel(pm)?.toString()?.trim().orEmpty() }.getOrDefault("")
-                .ifBlank { packageName }
-            val icon = runCatching { info.loadIcon(pm) }.getOrNull()
-            AppRow(label, setOf(packageName), icon)
-        }.distinctBy { it.packageNames.single() }.toMutableList()
+        val installedApps = listInstalledApps(activity).map { option ->
+            AppRow(option.label, setOf(option.packageName), option.icon)
+        }.toMutableList()
 
         val required = ExcludedAppSelection.requiredPackages(activity.packageName)
         val defaultPackages = required.filter { it != ExcludedAppSelection.MIGAKU_STABLE && it != ExcludedAppSelection.MIGAKU_ALPHA }
@@ -232,7 +247,7 @@ internal object InstalledAppExclusionsDialog {
 }
 
 /** Avoid adding a UI toolkit dependency for a single search field. */
-private class SimpleTextWatcher(private val changed: () -> Unit) : android.text.TextWatcher {
+internal class SimpleTextWatcher(private val changed: () -> Unit) : android.text.TextWatcher {
     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = changed()
     override fun afterTextChanged(s: android.text.Editable?) = Unit

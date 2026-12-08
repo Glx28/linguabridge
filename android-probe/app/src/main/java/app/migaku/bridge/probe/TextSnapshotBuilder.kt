@@ -143,7 +143,9 @@ object TextSnapshotBuilder {
     /**
      * Keep paragraph/list boundaries while retaining lines belonging to one text group.
      * [aggressiveness] is a UI-friendly 0..1 value: 0 keeps the previous lazy threshold,
-     * while 1 inserts a paragraph break for almost any positive vertical gap.
+     * while 1 inserts a paragraph break for near-touching lines, tolerating a small
+     * amount of OCR-box overlap. This lets the app-specific Split control separate
+     * tightly packed wrapped text instead of being limited to visibly empty pixels.
      */
     fun groupedText(
         blocks: List<TextBlock>,
@@ -153,27 +155,36 @@ object TextSnapshotBuilder {
         val intensity = aggressiveness.takeIf(Float::isFinite)
             ?.coerceIn(MIN_GROUPING_AGGRESSIVENESS, MAX_GROUPING_AGGRESSIVENESS)
             ?: DEFAULT_GROUPING_AGGRESSIVENESS
-        val lineGapRatio = DEFAULT_GROUP_GAP_HEIGHT_RATIO * (1f - intensity) + AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO * intensity
         val ordered = orderSemanticGroupsForReading(blocks)
         val output = StringBuilder()
         var previous: TextBlock? = null
         for (block in ordered) {
             val prior = previous
             if (prior != null) {
-                val verticalGap = block.top - prior.bottom
-                val priorLineHeight = maxOf(1, prior.bottom - prior.top)
-                val currentLineHeight = maxOf(1, block.bottom - block.top)
-                val localLineHeight = maxOf(1f, (priorLineHeight + currentLineHeight) / 2f)
                 val semanticBoundary = prior.semanticGroupId != block.semanticGroupId &&
                     (prior.semanticGroupId != null || block.semanticGroupId != null)
-                val normalizedGap = verticalGap / localLineHeight
-                val visualBoundary = normalizedGap > lineGapRatio
-                output.append(if (semanticBoundary || visualBoundary) "\n\n" else "\n")
+                val visualBoundary = separatesByVisualGap(prior, block, intensity)
+                val forcedLineBoundary = intensity >= FORCE_LINE_SPLIT_PERCENT / 100f &&
+                    prior.semanticGroupId != null && prior.semanticGroupId == block.semanticGroupId
+                output.append(if (semanticBoundary || visualBoundary || forcedLineBoundary) "\n\n" else "\n")
             }
             output.append(block.text)
             previous = block
         }
         return output.toString()
+    }
+
+    /** Shared geometry rule for text rendering, the live preview, and Split calibration. */
+    fun separatesByVisualGap(previous: TextBlock, current: TextBlock, aggressiveness: Float): Boolean {
+        val intensity = aggressiveness.takeIf(Float::isFinite)
+            ?.coerceIn(MIN_GROUPING_AGGRESSIVENESS, MAX_GROUPING_AGGRESSIVENESS)
+            ?: DEFAULT_GROUPING_AGGRESSIVENESS
+        val lineGapRatio = DEFAULT_GROUP_GAP_HEIGHT_RATIO * (1f - intensity) + AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO * intensity
+        val verticalGap = current.top - previous.bottom
+        val previousHeight = maxOf(1, previous.bottom - previous.top)
+        val currentHeight = maxOf(1, current.bottom - current.top)
+        val localLineHeight = maxOf(1f, (previousHeight + currentHeight) / 2f)
+        return verticalGap / localLineHeight > lineGapRatio
     }
 
     /**
@@ -235,6 +246,7 @@ object TextSnapshotBuilder {
     const val DEFAULT_GROUPING_AGGRESSIVENESS = 0f
     const val MIN_GROUPING_AGGRESSIVENESS = 0f
     const val MAX_GROUPING_AGGRESSIVENESS = 1f
+    const val FORCE_LINE_SPLIT_PERCENT = 90
     private const val DEFAULT_GROUP_GAP_HEIGHT_RATIO = 1.6f
-    private const val AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO = 0.05f
+    private const val AGGRESSIVE_GROUP_GAP_HEIGHT_RATIO = -0.15f
 }

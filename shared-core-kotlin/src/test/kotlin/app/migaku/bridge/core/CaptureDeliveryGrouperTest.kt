@@ -59,4 +59,26 @@ class CaptureDeliveryGrouperTest {
             CaptureDeliveryGrouper.group(listOf(french, "other"), emptyList()),
         )
     }
+
+    @Test
+    fun highGroupingAggressivenessKeepsSentencesFromOnePostAsSeparateReaderEntries() {
+        val first = "第一句。"
+        val second = "第二句。"
+        assertEquals(
+            listOf(CaptureDeliveryUnit(first, listOf(first)), CaptureDeliveryUnit(second, listOf(second))),
+            CaptureDeliveryGrouper.group(
+                ready = listOf(first, second),
+                textSegments = listOf(CaptureTextSegment("第一句。第二句。", "post")),
+                groupingPercent = 88,
+            ),
+        )
+        assertEquals(
+            listOf(CaptureDeliveryUnit("$first\n$second", listOf(first, second))),
+            CaptureDeliveryGrouper.group(
+                ready = listOf(first, second),
+                textSegments = listOf(CaptureTextSegment("第一句。第二句。", "post")),
+                groupingPercent = 50,
+            ),
+        )
+    }
 }

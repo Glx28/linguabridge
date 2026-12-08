@@ -15,11 +15,25 @@ data class CaptureDeliveryUnit(
  * so presentation grouping does not weaken duplicate suppression.
  */
 object CaptureDeliveryGrouper {
+    /** At high grouping aggressiveness, preserve sentence/line boundaries inside one semantic post. */
+    const val SEPARATE_DELIVERY_THRESHOLD = 75
+
+    fun separatesCandidateUnits(groupingPercent: Int): Boolean =
+        groupingPercent.coerceIn(0, 100) >= SEPARATE_DELIVERY_THRESHOLD
+
     fun group(
         ready: List<String>,
         textSegments: List<CaptureTextSegment>,
+        groupingPercent: Int = 50,
     ): List<CaptureDeliveryUnit> {
         if (ready.size < 2 || textSegments.none { it.semanticGroupId != null }) {
+            return ready.map { CaptureDeliveryUnit(it, listOf(it)) }
+        }
+        // A post may be one semantic container but contain multiple complete OCR
+        // lines or sentences. At high aggressiveness, keep those independently
+        // acknowledgeable candidates as separate reader entries instead of
+        // recombining the entire post into one large Migaku parse.
+        if (separatesCandidateUnits(groupingPercent)) {
             return ready.map { CaptureDeliveryUnit(it, listOf(it)) }
         }
 

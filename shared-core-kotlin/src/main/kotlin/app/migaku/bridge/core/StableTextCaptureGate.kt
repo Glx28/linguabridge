@@ -97,6 +97,9 @@ class StableTextCaptureGate(
         require(nowElapsedMillis >= 0) { "monotonic time must be non-negative" }
         val decisions = filter.processText(event.rawText)
         val contextuallySupportedText = contextuallySupportedText(event)
+        val eventMinimumConfidence = event.languageFilterPercent
+            ?.let(LanguageSensitivityPolicy::minimumEvidence)
+            ?: minimumConfidence
         val accepted = LinkedHashMap<String, String>()
         val rejectionReasons = linkedMapOf<String, Int>()
         var filterRejected = 0
@@ -110,14 +113,17 @@ class StableTextCaptureGate(
                 event.languageEvidenceLanguage == target.code &&
                     filter.languageEvidenceReason(decision.text) != null
             val semanticContextResolved = decision.text in contextuallySupportedText
-            val languageEvidenceResolved = statisticalEvidenceResolved || semanticContextResolved
+            val sensitivityResolved = event.languageFilterPercent != null &&
+                filter.languageEvidenceReason(decision.text) != null &&
+                decision.confidence >= eventMinimumConfidence
+            val languageEvidenceResolved = statisticalEvidenceResolved || semanticContextResolved || sensitivityResolved
             if (semanticContextResolved && !statisticalEvidenceResolved) contextuallyResolved++
             when {
                 !decision.accepted && !languageEvidenceResolved -> {
                     filterRejected++
                     rejectionReasons[decision.reason] = (rejectionReasons[decision.reason] ?: 0) + 1
                 }
-                decision.confidence < minimumConfidence && !languageEvidenceResolved -> belowConfidence++
+                decision.confidence < eventMinimumConfidence && !languageEvidenceResolved -> belowConfidence++
                 else -> {
                     val canonical = canonicalize(decision.text)
                     if (canonical.isNotEmpty()) accepted.putIfAbsent(canonical, decision.text)
@@ -190,6 +196,9 @@ class StableTextCaptureGate(
      * in multiple groups, abstain rather than leaking evidence between them.
      */
     private fun contextuallySupportedText(event: CaptureEvent): Set<String> {
+        val contextualMinimumConfidence = event.languageFilterPercent
+            ?.let(LanguageSensitivityPolicy::minimumEvidence)
+            ?: minimumConfidence
         val groups = event.textSegments.asSequence()
             .filter { it.semanticGroupId != null && it.text.isNotBlank() }
             .groupBy { it.semanticGroupId!! }
@@ -200,7 +209,7 @@ class StableTextCaptureGate(
         }
         val supportedGroups = decisionsByGroup.filterValues { decisions ->
             decisions.any { decision ->
-                decision.accepted && decision.confidence >= minimumConfidence &&
+                decision.accepted && decision.confidence >= contextualMinimumConfidence &&
                     filter.languageEvidenceReason(decision.text) == null
             }
         }.keys

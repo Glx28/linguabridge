@@ -1,7 +1,7 @@
 package app.migaku.bridge.probe
 
 import app.migaku.bridge.core.LearningLanguage
-import app.migaku.bridge.core.StableTextCaptureGate
+import app.migaku.bridge.core.LanguageSensitivityPolicy
 import app.migaku.bridge.core.TargetLanguageFilter
 
 /** Conservative quality gate for pixel-derived text before it can reach Migaku. */
@@ -19,17 +19,39 @@ internal object OcrAutoDeliveryPolicy {
         return lineConfidence >= minimumLineConfidencePercent.coerceIn(0, 100) / 100.0
     }
 
-    fun matchesLanguage(block: TextBlock, language: LearningLanguage, contextAccepted: Boolean = false): Boolean {
+    fun passesMinimumTextHeight(block: TextBlock, minimumHeightDp: Int, density: Float): Boolean {
+        if (minimumHeightDp <= 0) return true
+        if (!density.isFinite() || density <= 0f) return false
+        val heightPx = (block.bottom - block.top).coerceAtLeast(0)
+        return heightPx / density >= minimumHeightDp.coerceIn(0, 60)
+    }
+
+    fun matchesLanguage(
+        block: TextBlock,
+        language: LearningLanguage,
+        contextAccepted: Boolean = false,
+        languageFilterPercent: Int = AppOcrLanguageSensitivity.DEFAULT_PERCENT,
+    ): Boolean {
         val filter = TargetLanguageFilter(language)
-        val accepted = filter.processText(block.text).any { decision ->
-            decision.accepted && decision.confidence >= StableTextCaptureGate.DEFAULT_MINIMUM_CONFIDENCE
-        }
-        // A group-level decision can resolve either an explicitly ambiguous
-        // line or a low-confidence selected-target prior (for example, a long
-        // Han-only OCR line). Keep the same admissible-reason policy here as
-        // in the async language-ID stage; otherwise a resolved line is still
-        // rejected by this final per-block gate.
-        return accepted || contextAccepted && filter.languageEvidenceReason(block.text) != null
+        // Only ambiguous evidence may be relaxed by the user's sensitivity
+        // setting. Explicitly conflicting evidence (kana in a Chinese target,
+        // English markers, another language's lexical markers, etc.) remains
+        // rejected at every slider position.
+        val ambiguous = filter.languageEvidenceReason(block.text) != null
+        if (contextAccepted && ambiguous) return true
+        val evidence = languageEvidence(block, language) ?: return false
+        return evidence >= AppOcrLanguageSensitivity.minimumEvidence(languageFilterPercent) &&
+            (ambiguous || filter.processText(block.text).any { it.accepted })
+    }
+
+    /** Heuristic classifier evidence available for sensitivity tuning. */
+    fun languageEvidence(block: TextBlock, language: LearningLanguage): Double? {
+        val filter = TargetLanguageFilter(language)
+        val decisions = filter.processText(block.text)
+        val accepted = decisions.filter { it.accepted }.maxOfOrNull { it.confidence }
+        if (accepted != null) return accepted
+        if (filter.languageEvidenceReason(block.text) == null) return null
+        return decisions.minOfOrNull { it.confidence }
     }
 
     fun accepts(
@@ -37,4 +59,25 @@ internal object OcrAutoDeliveryPolicy {
         language: LearningLanguage,
         minimumLineConfidencePercent: Int = DEFAULT_MIN_LINE_CONFIDENCE_PERCENT,
     ): Boolean = passesQuality(block, minimumLineConfidencePercent) && matchesLanguage(block, language)
+}
+
+/** Maps the language-filter slider onto the evidence floor for ambiguous text. */
+internal object AppOcrLanguageSensitivity {
+    const val DEFAULT_PERCENT = 50
+
+    fun minimumEvidence(percent: Int): Double {
+        return LanguageSensitivityPolicy.minimumEvidence(percent)
+    }
+
+    fun label(percent: Int): String {
+        val value = percent.coerceIn(0, 100)
+        val level = when {
+            value < 25 -> "Strict"
+            value < 45 -> "Careful"
+            value < 60 -> "Balanced"
+            value < 80 -> "Relaxed"
+            else -> "Permissive"
+        }
+        return "$level · $value%"
+    }
 }
